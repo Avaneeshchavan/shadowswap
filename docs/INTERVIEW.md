@@ -83,3 +83,34 @@ larger table produces a visible pause still needs measurement.
 
 **Why limit the row count?** Each amount is ten times the row number.
 The seed rejects values that would overflow the integer amount column.
+
+## Week 1, Step 3 — traffic and confirmed writes
+
+**Example.** Operation 2 of the 20-request run increased order 510103 from
+5,101,030 to 5,101,031 cents. In `shadowswap/load.py`, `update_order()`
+uses UPDATE RETURNING to get the new amount and stores it in `load_writes`
+in the same transaction. A receipt is keyed by run ID and operation number.
+The client records success only after commit returns.
+
+**Checks.** Ten reads and ten updates finished with zero database errors.
+All ten successful updates matched receipts. All one million amounts matched
+the starting amounts plus committed increments. In a separate test, a
+duplicate receipt caused the entire update to roll back. Review also caught
+missing rows absent from the summary. They now have their own count and test.
+
+**Why keep a connection open?** Repeating queries lets psycopg prepare them.
+Changing the amount type on a temporary table in the same session gave zero
+errors in one experiment. Changing it from a second session on PostgreSQL
+16.15 reproduced SQLSTATE `0A000` on the first prepared read and update.
+The cached result expected integer and the query now returned bigint.
+The next two operations succeeded. Only the successful update had a receipt.
+This was an isolated type change, not a table swap.
+
+**Why two logs?** The database record survives a client crash after commit.
+The JSON lines record client timings and failures, even when the transaction
+rolls back. If confirmation is lost, check the database record before trying
+again. A blind retry can add another cent.
+
+**What do timings include?** Update latency includes the receipt insert and
+commit. Client file output and pacing are outside the timer. A single worker
+can show a pause but cannot measure concurrent throughput during the pause.

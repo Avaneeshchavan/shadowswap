@@ -1,5 +1,29 @@
 # ShadowSwap progress
 
+## Week 1, Step 3 — load generator
+
+**Quiz 3 passed.** A blind retry with a new operation key can apply an
+increment twice. Reusing the original receipt key rolls back the duplicate.
+
+### Done
+
+- Published Steps 1 and 2 in the public GitHub repository
+  [shadowswap](https://github.com/Avaneeshchavan/shadowswap) through b5b156c.
+- Ran `python3.13 -m shadowswap.load --operations 20` on public.orders. The
+  ten updates matched ten committed receipts. A full check found zero wrong
+  amounts after accounting for the increments. The original seed formula
+  alone no longer describes public.orders. The 10M benchmark remains fresh.
+- The final suite passed 11 tests. Forced a receipt failure and verified
+  rollback. Count missing rows separately from database errors. A separate
+  test reproduced prepared-query failures after a type change.
+
+### Next and open issues
+
+Next, add continuous traffic on multiple connections, insert and delete
+receipts, and a live latency graph. Logging a prepared-query failure does not
+recover that request. The graph, large-table ALTER baseline, swap, crash
+recovery and tests of writes waiting during a swap are still ahead.
+
 ## Week 1, Step 2 — one million orders
 
 **Quizzes 1 and 2 passed.** Commit each lesson after its quiz.
@@ -19,12 +43,6 @@
   Verified ten million rows in benchmark.orders and one million in public.orders,
   both with zero incorrect amounts. Keep the larger table for the baseline
   and demo. Neither table needs reseeding.
-
-### Next and open bugs
-
-Start the load generator with automatic prepared statements enabled.
-Track confirmed writes separately from errors. No known seed bugs.
-Concurrent traffic, latency and migrations remain untested.
 
 ## Week 1, Step 1 — local connection
 
