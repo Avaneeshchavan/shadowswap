@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f4f6f7">
+  <title>ShadowSwap · Traffic monitor</title>
+  <link rel="icon" href="/assets/mark.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/dashboard.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><img src="/assets/mark.svg" alt="" width="32" height="32">ShadowSwap</div>
+      <div class="database">
+        <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+          <ellipse cx="10" cy="5" rx="7" ry="3"/><path d="M3 5v10a7 3 0 0 0 14 0V5M3 10a7 3 0 0 0 14 0"/>
+        </svg>
+        <span id="table">Local PostgreSQL</span>
+      </div>
+      <span class="source" id="workers"></span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <div>
+        <div class="title"><h1>Traffic overview</h1><span role="status" id="status">Connecting</span></div>
+        <div id="run">Reading the latest local run…</div>
+      </div>
+      <div class="controls">
+        <div id="windows" role="group" aria-label="Time window">
+          <button data-time="30">30s</button><button data-time="60" aria-pressed="true">1m</button><button data-time="300">5m</button>
+        </div>
+        <button id="pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10M11 3v10"/></svg><span>Pause view</span></button>
+      </div>
+    </div>
+    <p id="notice" hidden></p>
+    <div class="stats panel">
+      <div>Requests<strong id="total">—</strong></div>
+      <div>Confirmed writes<strong id="confirmed">—</strong></div>
+      <div>p95 latency<strong id="p95">—</strong></div>
+      <div>Peak latency<strong id="peak">—</strong></div>
+      <div>Errors<strong id="errors">—</strong></div>
+      <div>Missing rows<strong id="missing">—</strong></div>
+    </div>
+    <section class="panel chart">
+      <div class="section-top">
+        <h2>Query latency</h2>
+        <div id="legend" role="group" aria-label="Visible latency lines">
+          <button data-line="p50" aria-pressed="true">p50</button>
+          <button data-line="p95" aria-pressed="true">p95</button>
+          <button data-line="peak" aria-pressed="true">Peak</button>
+        </div>
+      </div>
+      <div id="plot" tabindex="0" aria-label="Latency in milliseconds per second. Use arrow keys to inspect points.">
+        <svg id="graph" role="img" aria-label="Latency by completion time"></svg>
+        <div id="tooltip" hidden></div>
+      </div>
+    </section>
+    <div class="lower">
+      <section class="panel mix">
+        <h2>Query mix</h2>
+        <div id="stack"></div>
+        <div id="breakdown"></div>
+      </section>
+      <section class="panel recent">
+        <div class="section-top">
+          <h2>Recent requests</h2>
+          <button id="filter" aria-pressed="false">Errors only</button>
+        </div>
+        <table>
+          <thead><tr><th>Time</th><th>Query</th><th>Worker</th><th>Order ID</th><th>Latency</th><th>Status</th></tr></thead>
+          <tbody id="requests"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

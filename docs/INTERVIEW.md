@@ -114,3 +114,35 @@ again. A blind retry can add another cent.
 **What do timings include?** Update latency includes the receipt insert and
 commit. Client file output and pacing are outside the timer. A single worker
 can show a pause but cannot measure concurrent throughput during the pause.
+
+## Week 1, Step 4 — concurrent writes and latency
+
+**Why separate connections?** Each worker sends one request at a time on
+its own long-lived connection. Queries from different workers can overlap
+and each session can prepare queries. The file lock only guards the output
+line. It does not surround database work.
+
+**How can we check a delete?** In `shadowswap/load.py`, `write_order()`
+uses RETURNING to capture the deleted row. In the four-worker run,
+operation 9 inserted order 1,000,001 for 7,704 cents. Operation 13 deleted
+it. Both receipts exist. Their operation numbers identify requests within
+that run and do not establish commit order across workers.
+
+**What did we measure?** Over about 64 seconds on the demo table there
+were 4,719 reads, 4,719 updates, 4,718 inserts and 4,717 deletes. All 14,154
+write events matched receipts. Adding committed increments to the seed,
+including inserts and excluding deleted IDs, matched all 1,000,001 remaining
+rows. This checks the workload before the migration experiment.
+
+**Bugs caught.** A run ending after an insert left holes below the maximum
+ID. A second run could pick a deleted ID. Reads and updates now stay below
+the first workload insert. A blocked update also needs a chance to finish
+when the generator stops. A lock test confirmed its receipt survived and
+the worker started no further request.
+
+**How does a freeze show up?** `Monitor.snapshot()` in
+`shadowswap/dashboard.py` reads the local log while PostgreSQL is busy.
+It groups requests by completion second. The p95 value is the smallest
+latency covering at least 95 percent of that group's requests. During
+a stall the graph shows a gap. After release, slow requests appear in
+the second they finish. The peak shows outliers that p95 can hide.

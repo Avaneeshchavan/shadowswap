@@ -1,5 +1,36 @@
 # ShadowSwap progress
 
+## Week 1, Step 4 — concurrent traffic and live latency
+
+**Quiz 4 passed.** Separate connections allow overlap. Delete receipts
+let us check for reappearing IDs. No completions means no latency sample.
+
+### Done
+
+- Committed Step 3 and verified GitHub main at 07ee8db.
+- Added continuous traffic with four independent connections by default,
+  an optional total operation limit and logged inserts, updates and deletes.
+  Existing receipts keep their update history.
+- Ran four workers for about 64 seconds on public.orders. The 18,873 requests
+  produced 14,154 writes. Every successful write matched its receipt.
+  Rebuilding expectations from the seed and receipts gave zero mismatches.
+  One inserted row was still present at shutdown. The table held 1,000,001
+  rows. Benchmark data was untouched.
+- Verified the live monitor at [localhost](http://127.0.0.1:8765/) on desktop
+  and mobile. Checked pause, resume, time windows, series and error filtering.
+  The 5-minute view shows the full recorded run. Launch commands are in README.
+- All 18 tests passed, including repeated workloads, a blocked worker at
+  shutdown, missing completions during stalls and partial log records.
+
+### Next and open issues
+
+Next, measure plain ALTER TABLE on fresh copies of the 10M dataset
+under traffic. No migration has run on the benchmark yet. Receipts and log
+files grow with traffic. Ctrl+C drains in-flight queries. A hard kill can
+leave a stale .active marker, and the dashboard will report no completions.
+This workload deletes its own inserts. The specific race with deleting an
+old row during copying still needs a dedicated migration test.
+
 ## Week 1, Step 3 — load generator
 
 **Quiz 3 passed.** A blind retry with a new operation key can apply an
@@ -16,13 +47,6 @@ increment twice. Reusing the original receipt key rolls back the duplicate.
 - The final suite passed 11 tests. Forced a receipt failure and verified
   rollback. Count missing rows separately from database errors. A separate
   test reproduced prepared-query failures after a type change.
-
-### Next and open issues
-
-Next, add continuous traffic on multiple connections, insert and delete
-receipts, and a live latency graph. Logging a prepared-query failure does not
-recover that request. The graph, large-table ALTER baseline, swap, crash
-recovery and tests of writes waiting during a swap are still ahead.
 
 ## Week 1, Step 2 — one million orders
 
