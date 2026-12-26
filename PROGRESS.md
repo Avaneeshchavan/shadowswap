@@ -1,0 +1,57 @@
+# ShadowSwap progress
+
+## Week 1, Step 2 — one million orders
+
+**Quizzes 1 and 2 passed.** Commit each lesson after its quiz.
+
+### Done
+
+- Ran `python3.13 -m shadowswap.seed` once on a fresh database. The command
+  created public.orders in 2.47 seconds. PostgreSQL reported 58,777,600 bytes
+  for the table and its indexes. This was a single local run.
+- Verified 1,000,000 rows, IDs 1 through 1,000,000, zero mismatched amounts
+  and identity sequence last value 1,000,000 from a separate connection.
+- A rerun refused with exit status 1 as intended. All three tests passed.
+  Rechecked the demo rows and sequence after the rerun and tests. No changes.
+  The isolated tests left no seed_test schema behind.
+
+### Next and open bugs
+
+Make the seed size configurable and check ten million rows for the baseline.
+Then start the load generator with automatic prepared statements enabled.
+Track confirmed writes separately from errors. No known seed bugs.
+Concurrent traffic, latency and migrations remain untested.
+
+## Week 1, Step 1 — local connection
+
+- Started the existing local postgres:16 image with Docker Compose. PostgreSQL
+  reported 16.15. The database is shadowswap on 127.0.0.1 port 55432.
+- Used existing Python 3.13.9, psycopg 3.3.6 and pytest 8.4.2. Nothing installed.
+  The local setup uses the postgres admin role. App permissions are untested.
+- Observed the connection test fail before the module existed, then fail with
+  connection refused before startup. After startup the test passed. Read 500
+  after commit and separately checked that a new session saw no temporary table.
+
+### Repeat locally
+
+From the project root with Docker running and the existing image available,
+
+```sh
+docker compose up --pull never --wait
+python3.13 -m pytest -q
+```
+
+Use `docker compose stop` to stop this demo and keep its volume.
+The ignored `.postgres-password` file already exists here. Keep it with the
+local volume. The image uses it when creating a fresh database. Changing the
+file later does not reset the password inside an existing database.
+
+Only for a fresh checkout with no existing database or password file, create
+the local password once before starting Docker Compose.
+
+```sh
+(umask 077 && python3.13 -c 'from pathlib import Path; import secrets; Path(".postgres-password").open("x").write(secrets.token_urlsafe(32))')
+```
+
+On a new database, run `python3.13 -m shadowswap.seed` once after starting
+Docker Compose. The current database is already seeded.

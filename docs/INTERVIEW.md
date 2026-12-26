@@ -1,0 +1,73 @@
+# ShadowSwap interview notes
+
+## Week 1, Step 1 — a real database connection
+
+**Decision.** Run PostgreSQL 16 locally in Docker and test through
+`shadowswap.db.connect_demo()`. A real connection exercises port mapping,
+login and SQL. It requires Docker and a running container, so this test has
+more setup than a mock.
+
+**Example.** In `tests/test_connection.py`, Python sends the integer 500
+as a query parameter. PostgreSQL stores it in a temporary table. After
+`commit()`, the same connection starts a new transaction and reads the row.
+`fetchone()` returned `(500,)`, a tuple with one value. The connection
+closes when the `with` block ends.
+
+**What failed and why.** Before the connection module existed, pytest could
+not import it. After adding it, the connection was refused on port 55432.
+Starting the Compose service and waiting for its health check fixed that
+failure. A real login and query then passed on PostgreSQL 16.15. We have no
+migration performance numbers yet.
+
+### Likely interview questions
+
+**Why use two ports?** The host connects to 127.0.0.1 on port 55432.
+Docker forwards it to port 5432 in the container. This leaves the usual
+host port available for other projects.
+
+**Why run a Python test after the database health check?** The health check
+asks whether the server accepts connections from inside the container.
+The Python test also checks the host route, credentials, selected database,
+server version and the ability to create a temporary table, write and read.
+
+**What does committing prove here?** A new transaction in the same session
+can read the row. The temporary table lasts until that session closes. A
+fresh connection could not see it. This test says nothing about crash
+recovery or the survival of ordinary tables after restarting the container.
+
+## Week 1, Step 2 — one million orders
+
+**Decision.** In `shadowswap/seed.py`, `main()` opens one transaction through
+`connect_demo()`. It calls `seed_orders()` to create the table and insert all
+rows. The connection commits on success. This is safe for a fresh table with
+no app traffic. Later, copying a live table will use small transactions so
+writers spend less time waiting.
+
+**Example.** PostgreSQL generates numbers from 1 through 1,000,000 in order.
+For number 50, the insert supplies only the amount, 500 cents. PostgreSQL
+assigns the ID using the new identity sequence. We read back (50, 500).
+The relationship between ID and amount is only a rule for this seed.
+
+**Evidence.** One local command took 2.47 seconds including Python startup
+and commit. The table and indexes totaled 58,777,600 bytes. A fresh connection
+checked all 1,000,000 rows and found zero incorrect amounts. This measures
+initial setup. We haven't measured an ALTER TABLE or app latency.
+
+**Failure checks.** The first test failed to import the missing seed module.
+After implementation, the tests in `tests/test_seed.py` passed in a separate
+schema that rolls back after each test. The second seed attempt refused to
+touch an existing order whose amount had been changed to 777 cents.
+
+### Likely interview questions
+
+**Why generate the rows inside PostgreSQL?** Python sends one insert query.
+The database produces the values locally, avoiding a round trip per row.
+This works because the data is synthetic.
+
+**Why let PostgreSQL generate IDs?** Normal inserts advance the sequence.
+In the three-row test, the next insert got ID 4. Supplying IDs by hand
+could leave the sequence behind. An identity sequence can also have gaps.
+
+**Why reject a second seed attempt?** Replacing the table could erase app
+writes. A plain CREATE TABLE fails if the name is taken. The CLI reports
+that error and leaves the data alone.

@@ -1,0 +1,26 @@
+name: shadowswap
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: shadowswap
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "shadowswap"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:
+
+secrets:
+  postgres_password:
+    file: ./.postgres-password
