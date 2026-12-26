@@ -318,6 +318,44 @@ up the new shadow as well. Tests created publications inside transactions
 that rolled back. They checked membership without starting replication.
 All 28 preflight tests passed and the full suite passed 51 in 2.57 seconds.
 
+## Week 2, Step 3 — disk space estimate
+
+**Decision.** In `shadowswap/disk.py`, `estimate_extra_bytes()` runs preflight
+and doubles [`pg_total_relation_size`](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE).
+One share budgets the shadow table, TOAST and indexes. The other is a
+rough allowance for wider values, temporary work, writes and WAL. The
+original already occupies space. The estimate cannot guarantee peak usage.
+
+**Example.** The benchmark table used 362,602,496 bytes and its indexes
+used 224,632,832 bytes. Twice their sum gives an estimated 1,174,470,656
+additional bytes (1,120.06 MiB). The demo estimate was 112.75 MiB.
+`demo_free_bytes()` reads available bytes on the Compose database volume.
+Both estimates fit at check time. This check assumes the project's
+single-volume layout and reserves no space.
+
+**Failure checks.** The first test failed to import the missing module.
+`check_space()` stops even one byte short. A missing or unreadable
+measurement requires an explicit yes. Blank input, refusal or EOF stops
+the check. A second session blocked the size query. The 150 ms lock
+timeout triggered a rollback, the previous timeout was restored, and a
+retry succeeded after the blocker committed. The database connection
+closes before the CLI can ask for input. All 60 tests passed in 3.23 seconds.
+
+### Step 3 quiz — passed
+
+1. What does each half of the extra space estimate cover?
+2. Why not check free space in the Mac project folder?
+3. What breaks if the size query holds its table lock while waiting for confirmation?
+
+Budget one indexed copy and headroom on the database volume. The plan
+uses direct trigger writes, so it assumes no separate change log.
+
+**Lock check.** In one local read-only transaction, `pg_locks` showed
+no lock on `public.orders` or its primary index after the size call
+returned. A subsequent `SELECT id FROM public.orders LIMIT 1` retained
+`AccessShareLock` on both. A waiting exclusive request can then hold up
+later app queries. An old snapshot can also delay vacuum cleanup.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

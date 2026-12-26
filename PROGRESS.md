@@ -2,11 +2,28 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1 and 2 passed.** Next is the disk space estimate.
+**Week 2, Steps 1–3 passed.** Next is the one-run-per-table guard.
 Keep the benchmark seed unchanged.
+
+### Week 2, Step 3 — disk space estimate
+
+- `python3.13 -m shadowswap.disk` estimated 112.75 MiB of extra space for
+  `public.orders`. Adding `--benchmark` estimated 1,120.06 MiB for
+  `benchmark.orders`. Both passed the local Docker volume check without
+  a prompt. These are planning estimates. No migration ran.
+- Verified that the data directory and WAL share a filesystem and both
+  demo tables and indexes use the default tablespace. The command assumes
+  this project's Compose layout. A known shortage stops the check.
+  Unknown capacity requires an explicit yes after the estimate.
+- All 9 new tests passed. A forced lock wait rolled back before a
+  successful retry. The full suite passed 60 tests in 3.23 seconds.
+- Quiz follow-up found no retained source lock after the size function
+  returned. An ordinary read did retain locks. Keep prompts outside
+  the database transaction.
 
 ### Week 2, Step 2 — read-only dependency checks
 
+- Passed and pushed to GitHub main at 267166b.
 - Extended `preflight()` to refuse foreign keys in either direction,
   dependent views and materialized views, user triggers, nondefault
   privileges on tables, columns or owned sequences, and row-level
@@ -31,9 +48,7 @@ Keep the benchmark seed unchanged.
   schema returned its own key. Both test schemas rolled back.
 - The quiz covered why a sample row cannot identify a primary key and
   how using part of a composite key can skip rows or update the wrong row.
-- Disk checks, one run per table, shadow creation, triggers and copying
-  with atomic checkpoints come later. Test a concurrent delete and a newer
-  update before trusting the copy.
+- Test a concurrent delete and a newer update before trusting the copy.
 
 ### Open issues
 
