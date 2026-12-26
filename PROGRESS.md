@@ -2,14 +2,29 @@
 
 ## Week 2 handoff
 
-**Week 1 complete. Week 2, Step 1 quiz passed.** Next is Step 2,
-read-only dependency checks. Keep the benchmark seed unchanged.
+**Week 2, Steps 1 and 2 passed.** Next is the disk space estimate.
+Keep the benchmark seed unchanged.
+
+### Week 2, Step 2 — read-only dependency checks
+
+- Extended `preflight()` to refuse foreign keys in either direction,
+  dependent views and materialized views, user triggers, nondefault
+  privileges on tables, columns or owned sequences, and row-level
+  security settings or policies. It reports the first blocker.
+- Verified materialized views were already blocked. Added publication
+  membership checks for explicit tables, whole schemas and all tables.
+  Reject inheritance in both directions and explain partition refusals.
+  The README lists v1 limits. All 28 preflight tests passed. The full
+  suite passed 51 tests in 2.57 seconds.
+- The result describes the catalog at check time. Recheck dependencies
+  under the final lock before a future swap.
 
 ### Week 2, Step 1 — read-only preflight
 
-- `shadowswap/preflight.py` checks the named table, integer target and
-  single integer primary key in one catalog query. It returns the key
-  name or explains the refusal. This checks table shape only.
+- Passed and pushed to GitHub main at a330bfc.
+- Step 1 checked the named table, integer target and single integer
+  primary key in one catalog query. It returned the key name or
+  explained the refusal.
 - All 9 new tests passed. The full suite passed 32 tests in 2.21 seconds.
   Compared rows, schema objects, constraints and identity sequence state
   before and after success and seven refusals. An empty table in another

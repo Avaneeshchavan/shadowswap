@@ -9,9 +9,25 @@ short table swap.
 ALTER baseline are ready. The online migration tool is still ahead.
 Use a disposable local database.
 
-**v1 limit.** The primary key must be a single `integer` column.
-ShadowSwap uses that one value to identify each row and resume copying
-after the last completed key.
+## v1 limits
+
+Preflight requires an ordinary table and an `integer` target column.
+The primary key must be a single `integer` column. Each checkpoint needs
+one value that uniquely identifies a row.
+
+### Unsupported dependencies and settings
+
+- Inheritance parents or children, including partitioned tables and partitions
+- Foreign keys in either direction
+- Dependent views or materialized views
+- Logical replication publications that include the table directly,
+  through its schema or through `FOR ALL TABLES`
+- User-defined triggers
+- Nondefault privileges on the table, its columns or its owned sequences
+- Row-level security settings or policies
+
+Swapping table names can leave dependencies attached to the old table.
+Broad publications can also include the shadow copy itself.
 
 ## Run locally
 

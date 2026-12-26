@@ -264,6 +264,60 @@ update. Resuming with `id > 1` could also skip the second row. A primary
 key enforces uniqueness, but updates can still change its value. Guard
 against key changes before relying on a checkpoint.
 
+## Week 2, Step 2 — read-only dependency checks
+
+**Example.** In a scratch schema, `preflight()` returned `id` for
+`orders.amount`. We then added `payments.order_id REFERENCES orders(id)`
+and a payment for order 2. In
+[`pg_constraint`](https://www.postgresql.org/docs/16/catalog-pg-constraint.html),
+`conrelid` identified `payments` and `confrelid` matched the object ID of
+`orders` (19376 in this run). The check refused the incoming foreign key.
+The payment still matched order 2 for 20 cents. The sequence stayed at 3.
+
+**Decision.** Check the whole table in the same catalog query. A swap
+changes which object the name points to. An existing foreign key or
+view can keep pointing at the original object. For views, follow the
+[rewrite rule's dependencies](https://www.postgresql.org/docs/16/catalog-pg-depend.html).
+Check user triggers separately from PostgreSQL's internal triggers.
+
+For v1, refuse privileges that differ from the
+[PostgreSQL defaults](https://www.postgresql.org/docs/16/functions-info.html)
+on the table, any column or an owned sequence. A revoked grant that
+restores the defaults passes. Refuse row-level security settings and
+policies, even when a policy is currently inactive.
+
+**Evidence.** Step 1 accepted the incoming foreign key. After fixing that,
+ten more refusal tests failed until the remaining checks were added.
+All 11 refusal cases compared the rows, schema and sequence before and
+after in read-only mode. A view on a different schema's `orders` did
+not block this table. All 44 tests passed in 2.45 seconds.
+
+### Step 2 quiz — passed
+
+1. In the payments example, which table does each of `conrelid` and `confrelid` identify?
+2. Why not check only dependencies on `amount` when widening that column?
+3. What breaks if every row is copied correctly but row-level security is off on the replacement table?
+
+The child declares the key and the parent is the referenced table. A
+swap replaces the entire table, so even dependencies on other columns
+matter. Losing row filtering could expose another tenant's orders.
+
+### Extra dependency tests
+
+The materialized view test already passed. Both partition tests refused
+the table but gave a generic error. Now each names the partition issue.
+Preflight initially accepted a published table and both sides of ordinary
+inheritance. Check both parent and child IDs in
+[`pg_inherits`](https://www.postgresql.org/docs/16/catalog-pg-inherits.html).
+An inherited child can contain rows a standalone replacement would omit.
+
+Use [`pg_publication_tables`](https://www.postgresql.org/docs/16/view-pg-publication-tables.html)
+to include explicit, schema-wide and database-wide publications. Explicit
+membership can stay with the retired table. Broad publications can pick
+up the new shadow as well. Tests created publications inside transactions
+that rolled back. They checked membership without starting replication.
+All 28 preflight tests passed and the full suite passed 51 in 2.57 seconds.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

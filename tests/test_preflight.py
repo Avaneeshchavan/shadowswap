@@ -70,3 +70,88 @@ def test_preflight_explains_refusal_without_changes(orders_db, setup, table, col
         preflight(orders_db, "preflight_test", table, column)
     assert str(error.value) == reason
     assert snapshot(orders_db) == before
+
+
+@pytest.mark.parametrize(
+    "setup, reason",
+    [
+        (
+            "CREATE TABLE payments (order_id integer REFERENCES orders(id))",
+            "is referenced by a foreign key",
+        ),
+        (
+            "CREATE TABLE customers (id integer PRIMARY KEY);"
+            "ALTER TABLE orders ADD COLUMN customer_id integer REFERENCES customers(id)",
+            "has an outgoing foreign key",
+        ),
+        (
+            "CREATE VIEW order_ids AS SELECT id FROM orders",
+            "has a dependent view or materialized view",
+        ),
+        (
+            "CREATE MATERIALIZED VIEW totals AS SELECT count(*) FROM orders",
+            "has a dependent view or materialized view",
+        ),
+        (
+            "CREATE PUBLICATION preflight_pub FOR TABLE orders",
+            "belongs to a logical replication publication",
+        ),
+        (
+            "CREATE PUBLICATION preflight_pub FOR TABLES IN SCHEMA preflight_test",
+            "belongs to a logical replication publication",
+        ),
+        (
+            "CREATE PUBLICATION preflight_pub FOR ALL TABLES",
+            "belongs to a logical replication publication",
+        ),
+        ("CREATE TABLE archive () INHERITS (orders)", "has inheritance children"),
+        (
+            "CREATE TABLE base_orders (amount integer); ALTER TABLE orders INHERIT base_orders",
+            "inherits from another table",
+        ),
+        (
+            "CREATE TRIGGER skip_noop BEFORE UPDATE ON orders FOR EACH ROW "
+            "EXECUTE FUNCTION suppress_redundant_updates_trigger()",
+            "has a user-defined trigger",
+        ),
+        ("GRANT SELECT ON orders TO PUBLIC", "has nondefault table privileges"),
+        ("GRANT SELECT (id) ON orders TO PUBLIC", "has nondefault column privileges"),
+        (
+            "GRANT USAGE ON SEQUENCE orders_id_seq TO PUBLIC",
+            "owns a sequence with nondefault privileges",
+        ),
+        ("ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "has row-level security settings"),
+        ("ALTER TABLE orders FORCE ROW LEVEL SECURITY", "has row-level security settings"),
+        ("CREATE POLICY allowed ON orders USING (true)", "has a row-level security policy"),
+    ],
+)
+def test_preflight_refuses_unsupported_dependencies(orders_db, setup, reason):
+    orders_db.execute(setup)
+    orders_db.execute("SET TRANSACTION READ ONLY")
+    before = snapshot(orders_db)
+    with pytest.raises(ValueError) as error:
+        preflight(orders_db, "preflight_test", "orders", "amount")
+    assert str(error.value) == f"preflight_test.orders {reason}"
+    assert snapshot(orders_db) == before
+
+
+def test_preflight_ignores_other_tables_and_revoked_grants(orders_db):
+    orders_db.execute("CREATE SCHEMA other_test")
+    orders_db.execute("CREATE TABLE other_test.orders (id integer PRIMARY KEY)")
+    orders_db.execute("CREATE VIEW order_ids AS SELECT id FROM other_test.orders")
+    orders_db.execute("CREATE PUBLICATION preflight_pub FOR TABLE other_test.orders")
+    orders_db.execute("GRANT SELECT ON orders TO PUBLIC")
+    orders_db.execute("REVOKE SELECT ON orders FROM PUBLIC")
+    orders_db.execute("SET TRANSACTION READ ONLY")
+    assert preflight(orders_db, "preflight_test", "orders", "amount") == "id"
+
+
+@pytest.mark.parametrize("table", ["by_id", "by_id_default"])
+def test_preflight_refuses_partition_parent_and_child(orders_db, table):
+    orders_db.execute(
+        "CREATE TABLE by_id (id integer PRIMARY KEY, amount integer) PARTITION BY RANGE (id)"
+    )
+    orders_db.execute("CREATE TABLE by_id_default PARTITION OF by_id DEFAULT")
+    orders_db.execute("SET TRANSACTION READ ONLY")
+    with pytest.raises(ValueError, match="partition"):
+        preflight(orders_db, "preflight_test", table, "amount")
