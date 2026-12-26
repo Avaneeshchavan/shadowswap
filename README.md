@@ -20,7 +20,15 @@ python3 -m pytest -q
 python3 -m shadowswap.seed
 ```
 
-The seed creates one million orders. It refuses to overwrite existing data.
+The seed creates one million orders by default. It refuses to overwrite
+existing data. Use `--rows` to choose a different size on a fresh table.
+For the larger baseline, seed a separate schema in the same database.
+
+```sh
+python3 -m shadowswap.seed --benchmark --rows 10000000
+```
+
+This creates `benchmark.orders` and keeps `public.orders` intact.
 The database listens on `127.0.0.1:55432`. Keep the password file with the
 local volume. Use `docker compose stop` to stop the demo without deleting it.
 

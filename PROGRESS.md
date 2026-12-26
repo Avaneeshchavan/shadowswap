@@ -14,11 +14,15 @@
 - A rerun refused with exit status 1 as intended. All three tests passed.
   Rechecked the demo rows and sequence after the rerun and tests. No changes.
   The isolated tests left no seed_test schema behind.
+- Added configurable seed sizes. Seven tests passed. Ran
+  `python3.13 -m shadowswap.seed --benchmark --rows 10000000` in 17.72 seconds.
+  Verified ten million rows in benchmark.orders and one million in public.orders,
+  both with zero incorrect amounts. Keep the larger table for the baseline
+  and demo. Neither table needs reseeding.
 
 ### Next and open bugs
 
-Make the seed size configurable and check ten million rows for the baseline.
-Then start the load generator with automatic prepared statements enabled.
+Start the load generator with automatic prepared statements enabled.
 Track confirmed writes separately from errors. No known seed bugs.
 Concurrent traffic, latency and migrations remain untested.
 

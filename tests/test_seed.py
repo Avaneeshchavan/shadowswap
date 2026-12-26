@@ -2,7 +2,21 @@ import pytest
 from psycopg.errors import DuplicateTable
 
 from shadowswap.db import connect_demo
-from shadowswap.seed import seed_orders
+from shadowswap.seed import parse_args, seed_orders
+
+
+def test_seed_sizes_for_demo_and_benchmark():
+    assert parse_args([]).rows == 1_000_000
+    args = parse_args(["--benchmark", "--rows", "10000000"])
+    assert args.rows == 10_000_000
+    assert args.benchmark
+
+
+@pytest.mark.parametrize("rows", ["0", "-1", "214748365"])
+def test_invalid_seed_size_fails_before_connecting(rows):
+    with pytest.raises(SystemExit) as error:
+        parse_args(["--rows", rows])
+    assert error.value.code == 2
 
 
 @pytest.fixture

@@ -71,3 +71,15 @@ could leave the sequence behind. An identity sequence can also have gaps.
 **Why reject a second seed attempt?** Replacing the table could erase app
 writes. A plain CREATE TABLE fails if the name is taken. The CLI reports
 that error and leaves the data alone.
+
+### Scaling the seed
+
+The original table was small enough that the rewrite might be hard to see.
+We added `--rows` and seeded `benchmark.orders` separately with `--benchmark`.
+Ten million rows took 17.72 seconds to seed in one local run. PostgreSQL
+reported 587,218,944 bytes including indexes. A full check found zero
+incorrect amounts. The original million rows were unchanged. Whether the
+larger table produces a visible pause still needs measurement.
+
+**Why limit the row count?** Each amount is ten times the row number.
+The seed rejects values that would overflow the integer amount column.
