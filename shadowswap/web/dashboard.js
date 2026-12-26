@@ -126,8 +126,10 @@ function render() {
   else if (data.idle) status("Recorded");
   else if (data.stalled >= 3) status("No completions for " + data.stalled + "s","warning");
   else status("Live", "live");
+  const runLabel = data?.run.startsWith("baseline_")
+    ? "Baseline " + data.run.split("_").at(-1) : "Run " + data?.run.slice(0,8);
   byId("run").textContent = data
-    ? `Run ${data.run.slice(0,8)}   ·   Last completion ${clock(data.last)}`
+    ? `${runLabel}   ·   Last completion ${clock(data.last)}`
     : "Start traffic with python3 -m shadowswap.load";
   byId("table").textContent = data ? data.schema + ".orders" : "Local PostgreSQL";
   byId("workers").textContent = data ? data.workers + (data.workers === 1 ? " worker" : " workers") : "";

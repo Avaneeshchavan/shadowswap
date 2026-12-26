@@ -34,7 +34,7 @@ class Monitor:
         self.lock = Lock()
 
     def _refresh(self):
-        path = max(self.folder.glob("*.jsonl"), default=None, key=lambda p: p.stat().st_mtime_ns)
+        path = max(self.folder.rglob("*.jsonl"), default=None, key=lambda p: p.stat().st_mtime_ns)
         if path is None:
             self.buckets.clear()
             self.path = None
@@ -54,7 +54,8 @@ class Monitor:
                     break  # Retry the unfinished record on the next poll.
                 event = json.loads(line)
                 self.offset = log.tell()
-                second = int(event["started_at"] + event["latency_ms"] / 1000)
+                # A fixed-rate trial's latency also includes time before dispatch.
+                second = int(event.get("completed_at", event["started_at"] + event["latency_ms"] / 1000))
                 self.buckets[second].append(event)
                 self.buckets.pop(second - 300, None)
 

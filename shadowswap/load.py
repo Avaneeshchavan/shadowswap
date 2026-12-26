@@ -76,6 +76,32 @@ def request(conn, run_id, op, action, order_id):
     return event
 
 
+class OrderClient:
+    """One connection's mix of queries, shared by the demo and the benchmark."""
+
+    def __init__(self, conn, run_id, max_id):
+        self.conn = conn
+        self.run_id = run_id
+        self.max_id = max_id
+        self.actions = cycle(("read", "update", "insert", "delete"))
+        self.inserted_id = None
+
+    def send(self, op):
+        action = next(self.actions)
+        if action == "delete" and self.inserted_id is None:
+            # A failed insert must never lead to deleting a seeded row.
+            action = "read"
+        order_id = self.inserted_id if action == "delete" else None
+        if action in ("read", "update"):
+            order_id = random.randint(1, self.max_id)
+        event = request(self.conn, self.run_id, op, action, order_id)
+        if action == "insert" and event["status"] == "ok":
+            self.inserted_id = event["order_id"]
+        elif action == "delete":
+            self.inserted_id = None
+        return event
+
+
 def run_load(
     connections: list[psycopg.Connection], run_id: str, operations: int | None,
     output: TextIO, stop: Event | None = None,
@@ -101,22 +127,12 @@ def run_load(
 
     def worker(number, conn):
         errors = missing = 0
-        inserted_id = None
-        actions = cycle(("read", "update", "insert", "delete"))
+        client = OrderClient(conn, run_id, max_id)
         # With three workers the first owns 1,4,7,... and the second 2,5,8,...
         for op in count(number, workers):
             if stop.is_set() or (operations is not None and op > operations):
                 break
-            action = next(actions)
-            if action == "delete" and inserted_id is None:
-                # Never fall back to deleting a seeded row after a failed insert.
-                action = "read"
-            order_id = inserted_id if action in ("insert", "delete") else random.randint(1, max_id)
-            event = request(conn, run_id, op, action, order_id)
-            if action == "insert":
-                inserted_id = event["order_id"] if event["status"] == "ok" else None
-            elif action == "delete":
-                inserted_id = None
+            event = client.send(op)
             errors += event["status"] in ("error", "unknown")
             missing += event["status"] == "missing"
             event.update(worker=number, workers=workers, schema=schema)

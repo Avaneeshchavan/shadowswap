@@ -146,3 +146,109 @@ It groups requests by completion second. The p95 value is the smallest
 latency covering at least 95 percent of that group's requests. During
 a stall the graph shows a gap. After release, slow requests appear in
 the second they finish. The peak shows outliers that p95 can hide.
+
+## Week 1, Step 5 — the plain ALTER baseline
+
+**Experiment.** PostgreSQL 16.15 in local Docker. Each trial copied ten
+million rows from benchmark.orders into a fresh schema with its own primary
+key and identity sequence. A separate connection changed amount from
+integer to bigint. The seed and its ID sequence stayed unchanged.
+
+| Trial | ALTER | Slowest request | Longest response gap | Errors | Confirmed writes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.627 s | 7.588 s | 7.594 s | 4 | 2,064 |
+| 2b | 8.058 s | 8.023 s | 8.031 s | 4 | 2,096 |
+| 3 | 8.535 s | 8.510 s | 8.515 s | 4 | 2,132 |
+
+**How did you avoid understating the freeze?** In `shadowswap/baseline.py`,
+`traffic()` scheduled one request every 10 ms across four connections,
+independently of previous completions. The trial queues received 762, 806
+and 854 requests during the respective ALTER calls. A loop that waits for
+each reply before scheduling the next request skips work during a freeze.
+This measurement problem is called coordinated omission.
+
+**Example.** Trial 3, read 1006 waited 8,472.895 ms for dispatch. The call
+itself took 2.633 ms. `timed_request()` measured 8,475.528 ms from the
+scheduled start. Measuring only the call would hide most of the wait.
+
+**Why are the columns different?** ALTER time includes lock acquisition and the client call through
+commit. The slowest request includes its queue wait and can end in an error.
+The response gap is the largest interval between consecutive completions
+across all workers, including error replies. None measures exact lock hold
+time. The three runs describe one laptop and one workload.
+
+**What failed?** Trial 2 timed out acquiring a lock five times. No blocker
+was visible in the later lock snapshot. Its table was still integer, so it was excluded
+and replaced with a fresh trial 2b. The runner now records failed attempts
+and allows more backoff, keeping the lock timeout at 150 ms. All three
+successful ALTER calls acquired their locks on the first attempt. Each
+run logged four SQLSTATE 0A000 errors because prepared queries expected the
+old result type. No failed request was counted as a confirmed write.
+
+**How did you check correctness?** Matched successful write events to
+receipts, checked seeded amounts plus committed increments, and compared
+surviving inserts against the rows outside the seed range. All 6,292 writes
+matched, with no final-row discrepancies. The online path still needs the
+same experiment.
+
+### Trial 2 lock investigation
+
+**Did autovacuum block trial 2?** The original blocker is unknown. The
+PostgreSQL 16.15 logs from December 26, 2026 identify PID 60981 as the
+waiting ALTER. It timed out at 11:05:23.843, 11:05:24.108, 11:05:24.468,
+11:05:24.926 and 11:05:25.480 UTC. The statement had a 150 ms lock timeout.
+SQLSTATE `55P03` identifies a lock failure, not the holder.
+
+The retained logs contain no blocker PID for those waits. The same server
+reported `log_lock_waits = off`, `deadlock_timeout = 1s` and
+`log_autovacuum_min_duration = 10min`. A shorter automatic vacuum could
+leave no log entry. The lock snapshot came after the waits and the
+disposable table has since been removed. See the PostgreSQL references on
+[logging](https://www.postgresql.org/docs/16/runtime-config-logging.html)
+and [current locks](https://www.postgresql.org/docs/16/view-pg-locks.html).
+
+**What did the follow-up experiments establish?** Both used separate
+10M-row copies and were excluded from the baseline.
+
+- In a replay with four clients, the ALTER succeeded immediately on its
+  first attempt. The observer first saw autovacuum holding a lock on the
+  copy after the ALTER had finished.
+- For a controlled check without application traffic, we waited for
+  automatic vacuuming to start on a new copy, then tried the ALTER five
+  times with the same 150 ms timeout. All five returned `55P03`. During
+  each wait, `pg_blocking_pids(64787)` identified PID 64982. The worker
+  held `ShareUpdateExclusiveLock` on the same table where the ALTER
+  requested `AccessExclusiveLock`. Its backend type was `autovacuum worker`
+  and its phase was `scanning heap`. This establishes the cause only for
+  the controlled check.
+
+**How would you identify a future blocker?** Use a separate connection
+while the ALTER is waiting. Join the PIDs returned by
+[`pg_blocking_pids`](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-INFO-SESSION)
+to `pg_stat_activity` and `pg_locks`. Match the table OID and check the
+granted flag. A process ahead in the wait queue can also block a request.
+Record the timestamp, relation, lock modes, waiting PID and blocking backend
+type before the timeout expires.
+
+## Week 2 — planned decisions and interview questions
+
+**Why start with a read-only check?** Before making a shadow table,
+inspect the real column types and primary key in PostgreSQL's catalogs.
+Return a specific reason for unsupported tables and verify that refusal
+leaves rows, schema and sequence state intact.
+
+**Why copy in primary-key order?** A stable key lets the next batch start
+after the last completed key. Save the checkpoint and copied rows in one
+transaction so a crash cannot advance progress past missing rows. Test
+nonconsecutive keys and gaps.
+
+**Why isn't ignoring duplicate IDs enough?** A delete can remove the
+shadow row after the copier reads an old value. Then there is no duplicate
+to stop a stale insert. Test both orders of that race and verify a newer
+update also survives. Keep the copier's lock timeout shorter than the
+deadlock check and retry the entire batch if it cannot get a lock.
+
+**Why recheck before swapping?** Dependencies can appear after preflight.
+Check again under the final lock. Refuse unsupported dependencies to avoid
+leaving them attached to the retired table. The online path has no
+benchmark results yet.

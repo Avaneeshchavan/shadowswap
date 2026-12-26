@@ -5,9 +5,9 @@ bigint while an application keeps reading and writing. The goal is to compare
 a plain `ALTER TABLE` with a copy kept in sync by triggers, followed by a
 short table swap.
 
-**In progress.** The demo database, load generator and live monitor are ready.
-The migration tool and performance comparison are still ahead. Use a
-disposable local database.
+**In progress.** The local demo, load generator, live monitor and plain
+ALTER baseline are ready. The online migration tool is still ahead.
+Use a disposable local database.
 
 ## Run locally
 
@@ -68,6 +68,54 @@ The dashboard follows the most recently written run. Counts and latency
 summaries cover the selected window. Each chart point groups requests by
 the second they completed. Gaps mean there were no completions. Pausing
 the view leaves the workload running.
+
+## Repeat the baseline
+
+Use the unchanged 10M-row seed in `benchmark.orders`. Stop any separate load
+generator before the experiment. The benchmark supplies its own traffic.
+Leave room for the source, a second copy, the rewrite, indexes and WAL.
+
+```sh
+python3 -m shadowswap.baseline
+```
+
+Each of three trials creates a new schema with a copy of the rows, primary
+key and independent ID sequence. Four clients share an arrival rate of 100
+requests per second. After 10 seconds a separate connection changes
+`amount` from integer to bigint. Scheduling continues for 10 seconds after
+the ALTER returns, then the clients finish any queued requests.
+
+Find the local data in `runs/baseline_<id>/`. Each trial has a JSONL file of
+requests, a JSON timing report and a CSV of committed writes. `results.json`
+collects the reports and `summary.csv` compares the trials. Times ending
+in `_ns` are nanoseconds from the trial start. `latency_ms` includes queue
+time, and `no_completion_ms` is the largest gap between consecutive client responses, including errors.
+
+The runner checks all final rows against the seed and the receipts before
+removing its own trial tables. A failed check retains that trial for
+inspection. The original table never receives workload traffic from this
+command.
+
+## Week 1 baseline results
+
+On PostgreSQL 16.15 in local Docker, the three completed trials had a
+median gap of **8.031 seconds** between responses. Each ran on a separate
+10M-row copy. All 6,292 confirmed writes matched their receipts.
+
+| Trial | Outcome | ALTER time | Longest response gap |
+| --- | --- | ---: | ---: |
+| 1 | Completed | 7.627 s | 7.594 s |
+| 2 | Excluded after five 150 ms lock timeouts | — | — |
+| 2b | Fresh-copy rerun of trial 2 | 8.058 s | 8.031 s |
+| 3 | Completed | 8.535 s | 8.515 s |
+
+Trial 2 never changed the column type. Its request log and 885 verified
+receipts were retained locally. The server recorded the waiting ALTER
+but did not identify the blocking process. A separate controlled test
+reproduced all five timeouts with autovacuum as the confirmed blocker.
+That test cannot identify the original blocker. Trial 2b succeeded on its
+first lock attempt. Each completed trial logged four prepared-query errors.
+See the [lock investigation](docs/INTERVIEW.md#trial-2-lock-investigation).
 
 See [progress](PROGRESS.md) and [design notes](docs/INTERVIEW.md) for
 verification results and trade-offs.

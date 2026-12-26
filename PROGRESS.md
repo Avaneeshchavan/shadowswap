@@ -1,5 +1,56 @@
 # ShadowSwap progress
 
+## Week 2 handoff
+
+**Week 1 complete. Quizzes 1–5 passed.** No quiz is pending. Week 2
+implementation has not started. Keep the benchmark seed unchanged.
+
+### Next lesson — read-only preflight
+
+- Test a supported table with one integer primary key and an integer
+  target column. Verify the table, column types and key using PostgreSQL
+  catalogs. Refuse a missing table, missing column, wrong type or
+  unsupported key with a specific reason.
+- Prove that preflight leaves the data, schema and identity sequence
+  unchanged on success and failure. Stop for the three-question quiz.
+- Later lessons cover dependency and disk checks, one run per table,
+  shadow creation, triggers, and copying batches with atomic checkpoints.
+  Test a concurrent delete and a newer update before trusting the copy.
+
+### Open issues
+
+- Trial 2's blocking process is unknown. Capture blocking PIDs and
+  granted locks during future waits. Never cancel application sessions
+  or disable maintenance to make a trial pass.
+- Each completed ALTER produced four prepared-query errors. Keep the
+  long-lived clients and test the same behavior at swap time.
+- The online path still needs a comparison under the same fixed-rate load.
+
+## Week 1, Step 5 — plain ALTER baseline
+
+### Done
+
+- Pushed Step 4 to GitHub main at 9c65550. The suite now passes 23 tests.
+- Measured three integer-to-bigint changes to amount on independent 10M-row
+  copies. Four workers shared 100 scheduled requests per second, starting
+  10 seconds before the rewrite and continuing for 10 seconds after it.
+- Local results are in `runs/baseline_1e96edef8f91/`. See `summary.csv`,
+  `results.json`, and the per-trial JSONL requests, JSON report and CSV
+  receipts. Successful runs are 1, 2b and 3. Trial 2 exhausted five 150 ms
+  lock waits and is excluded. Its recorded requests and receipts are saved.
+- Independently checked arrival times, longest gaps, slowest requests and
+  all 6,292 write receipts for the completed trials. No final-row mismatches.
+  Verified the original rows, types and sequence before and after. Removed
+  the disposable trial tables only after checking their data.
+- The monitor shows the last recorded trial. The load generator has stopped.
+- Trial 2 evidence is in `runs/baseline_1e96edef8f91/trial-2-postgresql.log`.
+  A four-client replay succeeded before maintenance started. Its samples
+  are in `runs/diag_442bb35d1574/locks.ndjson`. A separate controlled test
+  waited for automatic vacuuming. All five waits named an autovacuum worker
+  as blocker. See `runs/probe_df6923e1e3c1/blockers.ndjson` and
+  `observations.json` there. Neither experiment counts as a baseline trial.
+  Both scratch schemas were removed and the original seed rechecked.
+
 ## Week 1, Step 4 — concurrent traffic and live latency
 
 **Quiz 4 passed.** Separate connections allow overlap. Delete receipts
@@ -22,11 +73,9 @@ let us check for reappearing IDs. No completions means no latency sample.
 - All 18 tests passed, including repeated workloads, a blocked worker at
   shutdown, missing completions during stalls and partial log records.
 
-### Next and open issues
+### Limitations
 
-Next, measure plain ALTER TABLE on fresh copies of the 10M dataset
-under traffic. No migration has run on the benchmark yet. Receipts and log
-files grow with traffic. Ctrl+C drains in-flight queries. A hard kill can
+Receipts and log files grow with traffic. Ctrl+C drains in-flight queries. A hard kill can
 leave a stale .active marker, and the dashboard will report no completions.
 This workload deletes its own inserts. The specific race with deleting an
 old row during copying still needs a dedicated migration test.

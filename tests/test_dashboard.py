@@ -59,3 +59,14 @@ def test_stalled_workers_advance_the_clock_without_fake_samples(tmp_path):
     assert monitor.snapshot(30, now=140)["p95"] is None
     active.unlink()
     assert monitor.snapshot(30, now=141)["end"] == 100
+
+
+def test_baseline_uses_actual_finish_without_adding_wait_twice(tmp_path):
+    directory = tmp_path / "baseline_test"
+    directory.mkdir()
+    event = json.loads(record(103, 4010))
+    event.update(scheduled_at=99, completed_at=103.01)
+    (directory / "trial.jsonl").write_text(json.dumps(event) + "\n")
+    data = Monitor(tmp_path).snapshot(30, now=104)
+    assert data["last"] == 103
+    assert data["peak"] == 4010
