@@ -9,6 +9,10 @@ short table swap.
 ALTER baseline are ready. The online migration tool is still ahead.
 Use a disposable local database.
 
+**v1 limit.** The primary key must be a single `integer` column.
+ShadowSwap uses that one value to identify each row and resume copying
+after the last completed key.
+
 ## Run locally
 
 Use Docker Compose, Python 3.12 or newer, psycopg 3, pytest and FastAPI with

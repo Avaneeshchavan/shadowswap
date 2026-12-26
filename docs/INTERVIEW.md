@@ -230,12 +230,41 @@ granted flag. A process ahead in the wait queue can also block a request.
 Record the timestamp, relation, lock modes, waiting PID and blocking backend
 type before the timeout expires.
 
-## Week 2 — planned decisions and interview questions
+## Week 2, Step 1 — read-only preflight
 
-**Why start with a read-only check?** Before making a shadow table,
-inspect the real column types and primary key in PostgreSQL's catalogs.
-Return a specific reason for unsupported tables and verify that refusal
-leaves rows, schema and sequence state intact.
+**Decision.** In `shadowswap/preflight.py`, `preflight()` looks up the
+schema and table, checks the target type and returns the name of the
+single integer primary key. It reads the key's column numbers from
+[`pg_constraint`](https://www.postgresql.org/docs/16/catalog-pg-constraint.html)
+and matches them to columns in
+[`pg_attribute`](https://www.postgresql.org/docs/16/catalog-pg-attribute.html).
+The left joins keep the table visible when a column or key is missing,
+so each refusal can explain what went wrong.
+
+**Example.** With transaction read-only mode on, checking `amount` on
+`preflight_test.orders` returned `id`. Checking `price` reported a missing
+column. Rows stayed `(1, 10), (2, 20), (3, 30)` and the identity sequence's
+`(last_value, is_called)` stayed `(3, true)`.
+
+**Tests.** The first test failed to import the missing module. The first
+key lookup passed that test but failed all seven refusal cases. After
+adding the checks, `tests/test_preflight.py` passed all nine cases,
+including an empty table with key `ref` in a different schema. The full
+suite passed 32 tests in 2.21 seconds.
+
+### Step 1 quiz — passed
+
+1. What does getting `id` back when we check `amount` tell us about those two columns?
+2. Why not use `SELECT * FROM orders LIMIT 1` to find the primary key?
+3. What breaks if the key is `(id, region)` and we use only `id` to identify a row?
+
+The catalogs tell us that `id` is the primary key even on an empty table.
+With a composite key, `(1, 'US')` and `(1, 'EU')` could both match one
+update. Resuming with `id > 1` could also skip the second row. A primary
+key enforces uniqueness, but updates can still change its value. Guard
+against key changes before relying on a checkpoint.
+
+## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start
 after the last completed key. Save the checkpoint and copied rows in one
@@ -252,3 +281,8 @@ deadlock check and retry the entire batch if it cannot get a lock.
 Check again under the final lock. Refuse unsupported dependencies to avoid
 leaving them attached to the retired table. The online path has no
 benchmark results yet.
+
+**Open swap decision.** When autovacuum holds a conflicting lock, test
+how the swap's `lock_timeout` should compare with `deadlock_timeout`.
+Confirm the blocker during the wait and compare outcomes before choosing
+a setting in the swap lesson. The backfill rule stays unchanged.

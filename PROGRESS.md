@@ -2,23 +2,29 @@
 
 ## Week 2 handoff
 
-**Week 1 complete. Quizzes 1–5 passed.** No quiz is pending. Week 2
-implementation has not started. Keep the benchmark seed unchanged.
+**Week 1 complete. Week 2, Step 1 quiz passed.** Next is Step 2,
+read-only dependency checks. Keep the benchmark seed unchanged.
 
-### Next lesson — read-only preflight
+### Week 2, Step 1 — read-only preflight
 
-- Test a supported table with one integer primary key and an integer
-  target column. Verify the table, column types and key using PostgreSQL
-  catalogs. Refuse a missing table, missing column, wrong type or
-  unsupported key with a specific reason.
-- Prove that preflight leaves the data, schema and identity sequence
-  unchanged on success and failure. Stop for the three-question quiz.
-- Later lessons cover dependency and disk checks, one run per table,
-  shadow creation, triggers, and copying batches with atomic checkpoints.
-  Test a concurrent delete and a newer update before trusting the copy.
+- `shadowswap/preflight.py` checks the named table, integer target and
+  single integer primary key in one catalog query. It returns the key
+  name or explains the refusal. This checks table shape only.
+- All 9 new tests passed. The full suite passed 32 tests in 2.21 seconds.
+  Compared rows, schema objects, constraints and identity sequence state
+  before and after success and seven refusals. An empty table in another
+  schema returned its own key. Both test schemas rolled back.
+- The quiz covered why a sample row cannot identify a primary key and
+  how using part of a composite key can skip rows or update the wrong row.
+- Disk checks, one run per table, shadow creation, triggers and copying
+  with atomic checkpoints come later. Test a concurrent delete and a newer
+  update before trusting the copy.
 
 ### Open issues
 
+- At swap time, test how the swap's `lock_timeout` should compare with
+  `deadlock_timeout` when autovacuum holds a conflicting lock. Decide then.
+  The existing shorter timeout rule for backfill stays in place.
 - Trial 2's blocking process is unknown. Capture blocking PIDs and
   granted locks during future waits. Never cancel application sessions
   or disable maintenance to make a trial pass.
