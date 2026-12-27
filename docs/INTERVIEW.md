@@ -395,6 +395,54 @@ The app writes without requesting our advisory lock. A transaction lock
 would leave a gap between batches. A shared session could reacquire the
 same lock and let both runs in. Each run needs its own session.
 
+## Week 2, Step 5 — creating the empty shadow
+
+**Decision.** `create_shadow()` in `shadowswap/shadow.py` checks disk
+space before taking a source read lock. `require_guard()` checks the
+current table ID against the session's advisory lock. This catches a
+different table taking the old name. Repeat preflight, copy the definition
+with [`LIKE INCLUDING ALL`](https://www.postgresql.org/docs/16/sql-createtable.html)
+and widen only the empty copy. A name collision stops creation.
+
+**IDs before swap.** The live table supplies every new ID. Later, mirror
+and copy the same ID explicitly, using
+[`OVERRIDING SYSTEM VALUE`](https://www.postgresql.org/docs/16/sql-insert.html)
+for an always-generated identity. The identity copy has its own unused
+sequence. A serial test initially showed that the shadow could consume
+live IDs. `_detach_serial_default()` removes the copied key default in the
+creation transaction and refuses unsupported sequence dependencies.
+
+**Handoff plan.** While writes are paused, check the largest stored ID
+and the live sequence state, including whether the sequence has been
+called. For ordinary ascending IDs, if 42 was issued and deleted and
+the largest remaining ID is 40, continue at 43. Plan to restart the
+shadow identity sequence or transfer the serial sequence's ownership
+and default. Verify the next insert and the widened sequence's range
+in the swap lesson. No handoff runs during shadow creation.
+
+**Evidence.** The first test failed to import the missing module. A
+forced lock conflict later triggered one rollback and retry. The 150 ms
+timeout stayed local to the transaction. A failed type change rolled
+back both the shadow and its identity sequence. All 12 shadow tests
+passed and the full suite passed 79 in 3.73 seconds.
+
+**Example.** A separate app session updated order 2 and kept its
+transaction open. Creation finished with zero shadow rows and a
+`bigint` amount. The original amount stayed `integer`. The update
+committed at 777 cents. The live sequence stayed at `(3, true)`, the
+shadow sequence at `(1, false)`, and the next live insert got ID 4.
+
+### Step 5 quiz — passed
+
+1. When the live table gives a new order ID 4, what ID should the mirror write and which sequence should advance?
+2. Why not use only `MAX(id) + 1` to choose the next ID at swap time?
+3. What breaks if a serial shadow keeps the copied default and an insert omits the ID?
+
+Only the source generates ID 4. Mirror that exact value. A delete or
+rollback can leave the highest issued value above every stored ID.
+Check sequence state as well as stored IDs. An accidental default on
+the serial copy could consume another live ID and mismatch the rows.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

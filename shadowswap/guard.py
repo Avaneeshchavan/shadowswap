@@ -34,3 +34,18 @@ def migration_guard(schema: str, table: str) -> Iterator[psycopg.Connection]:
         if not row[0]:
             raise MigrationInProgress(f"A migration is already running on {schema}.{table}")
         yield conn
+
+
+def require_guard(conn: psycopg.Connection, source: str) -> None:
+    """Recheck the guarded OID while a table lock keeps the name stable."""
+    held = conn.execute(
+        """
+        SELECT 1 FROM pg_catalog.pg_locks
+        WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+          AND classid = %s AND objid = %s::regclass AND objsubid = 2
+          AND mode = 'ExclusiveLock' AND granted
+        """,
+        (LOCK_NAMESPACE, source),
+    ).fetchone()
+    if held is None:
+        raise ValueError(f"This session does not hold the migration guard for {source}")

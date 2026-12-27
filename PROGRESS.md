@@ -2,11 +2,28 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–4 passed.** Next is creating an empty shadow table
-with a short lock timeout. Keep the benchmark seed unchanged.
+**Week 2, Steps 1–5 passed.** Next is installing and safely removing
+mirror triggers. Keep the benchmark seed unchanged.
+
+### Week 2, Step 5 — empty shadow table
+
+- `shadowswap/shadow.py` creates `orders__shadow` in the source schema.
+  Check space first. Under a source read lock, check the guard's table
+  ID again and repeat preflight. Create and widen the empty copy in one
+  transaction with a local 150 ms lock timeout and bounded retries.
+- Keep live ID generation on the source. The shadow identity sequence
+  starts unused. Remove a copied serial key default before commit.
+  Require explicit IDs when mirroring and copying. The eventual swap
+  still needs sequence ownership, next-value and overflow tests.
+- The 12 new tests passed. All 79 tests passed in 3.73 seconds. A separate
+  walkthrough created an empty shadow while an app update was open.
+  The app committed 777 cents for order 2 and the next insert got ID 4.
+  Both scratch schemas were cleaned up. No demo or benchmark shadow was
+  left behind. No triggers, backfill or swap yet.
 
 ### Week 2, Step 4 — one migration per table
 
+- Passed and pushed to GitHub main at 875688a.
 - `shadowswap/guard.py` opens a dedicated session for each run and tries
   a session advisory lock keyed by the table's object ID. A competing
   run gets `MigrationInProgress`. Use the yielded connection for migration
