@@ -356,6 +356,45 @@ returned. A subsequent `SELECT id FROM public.orders LIMIT 1` retained
 `AccessShareLock` on both. A waiting exclusive request can then hold up
 later app queries. An old snapshot can also delay vacuum cleanup.
 
+## Week 2, Step 4 — one migration per table
+
+**Decision.** `migration_guard()` in `shadowswap/guard.py` opens a fresh
+PostgreSQL session for each run. It calls
+[`pg_try_advisory_lock`](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)
+with a ShadowSwap identifier and the table's object ID. A second process
+gets an immediate refusal. An in-memory Python lock would only coordinate
+threads in one process.
+
+The [session lock](https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS)
+survives a commit or rollback. A session can reacquire its own lock, so
+sharing one session across runs would defeat the guard. Use the yielded
+connection for the run, with explicit transactions for each batch. Stop
+if that connection is lost. Normal application queries do not request
+the advisory lock and remain free to read and write.
+
+**Example.** In a two-process check, `pg_locks` showed the first session
+held the advisory lock for `guard_walkthrough.orders` (OID 21299 in this
+run). The second run was refused. An app connection committed an update
+to order 2 from 20 to 777 cents. The first process exited without running
+Python cleanup. A new session acquired the guard and read back 777.
+This demonstrates lock release after disconnect. Recovering migration
+progress will need persistent checkpoints.
+
+**Tests.** The first test failed to import the missing guard. All seven
+guard tests then passed, covering contention, commit and rollback, same
+names in different schemas, app writes, failures, disconnects and missing
+tables. The full suite passed 67 tests in 3.07 seconds.
+
+### Step 4 quiz — passed
+
+1. How could the app update order 2 while a second migration was refused?
+2. Why not use a transaction-level advisory lock for a migration that commits each batch?
+3. What breaks if two migration runs share one PostgreSQL session?
+
+The app writes without requesting our advisory lock. A transaction lock
+would leave a gap between batches. A shared session could reacquire the
+same lock and let both runs in. Each run needs its own session.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

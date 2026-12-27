@@ -2,11 +2,25 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–3 passed.** Next is the one-run-per-table guard.
-Keep the benchmark seed unchanged.
+**Week 2, Steps 1–4 passed.** Next is creating an empty shadow table
+with a short lock timeout. Keep the benchmark seed unchanged.
+
+### Week 2, Step 4 — one migration per table
+
+- `shadowswap/guard.py` opens a dedicated session for each run and tries
+  a session advisory lock keyed by the table's object ID. A competing
+  run gets `MigrationInProgress`. Use the yielded connection for migration
+  work and stop if it disconnects. Each batch can use its own transaction.
+- All 7 new tests passed. The full suite passed 67 tests in 3.07 seconds.
+  A separate two-process check refused the second run, allowed an app
+  update and reacquired the guard after abrupt process exit. The scratch
+  table and schema were removed.
+- The guard coordinates participating sessions only. A replacement table
+  has a different object ID. Recheck identity before changing a live table.
 
 ### Week 2, Step 3 — disk space estimate
 
+- Passed and pushed to GitHub main at 61497a4.
 - `python3.13 -m shadowswap.disk` estimated 112.75 MiB of extra space for
   `public.orders`. Adding `--benchmark` estimated 1,120.06 MiB for
   `benchmark.orders`. Both passed the local Docker volume check without
