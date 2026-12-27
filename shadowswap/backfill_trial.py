@@ -1,0 +1,132 @@
+"""Measure only backfill under the baseline workload on a disposable 10M copy."""
+
+import json
+from contextlib import ExitStack
+from pathlib import Path
+from time import monotonic_ns
+from uuid import uuid4
+
+from psycopg import sql
+
+from shadowswap import baseline
+from shadowswap.backfill import backfill
+from shadowswap.baseline import retry_lock
+from shadowswap.db import connect_demo
+from shadowswap.disk import check_space, demo_free_bytes, estimate_extra_bytes
+from shadowswap.guard import migration_guard
+from shadowswap.load import prepare_receipts
+from shadowswap.recovery import abort, resume
+from shadowswap.shadow import create_shadow
+from shadowswap.state import load_run
+
+
+BATCH_SIZE = 5000
+
+
+def compare_orders(conn):
+    """Both sides of this full join use the same statement snapshot."""
+    row = conn.execute("""
+        SELECT count(l.id), count(s.id),
+               count(*) FILTER (WHERE s.id IS NULL),
+               count(*) FILTER (WHERE l.id IS NULL),
+               count(*) FILTER (WHERE l.id IS NOT NULL AND s.id IS NOT NULL
+                                  AND l.amount IS DISTINCT FROM s.amount)
+        FROM orders l FULL JOIN orders__shadow s USING (id)
+    """).fetchone()
+    return dict(zip(("live_rows", "shadow_rows", "missing", "extra", "different"), row))
+
+
+def measure(owner, run, folder, search):
+    batches = []
+    timing = []
+
+    def copy(conn, schema, origin, attempts):
+        baseline.wait_until(origin + baseline.BEFORE * baseline.SECOND)
+        start = monotonic_ns()
+        for batch in backfill(conn, run, BATCH_SIZE):
+            batches.append(batch)
+            if len(batches) % 500 == 0:
+                print(f"Committed {len(batches):,} batches through ID {batch.last_key:,}", flush=True)
+        end = monotonic_ns()
+        attempts.append((start - origin, end - origin))
+        return end
+
+    path = folder / "traffic.jsonl"
+    with ExitStack() as stack:
+        clients = [stack.enter_context(connect_demo()) for _ in range(baseline.WORKERS)]
+        for client in clients:
+            client.autocommit = True
+            client.execute(search)
+        output = stack.enter_context(path.open("x"))
+        sent = baseline.traffic(owner, clients, run.schema, output, timing, operation=copy)
+
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    if sorted(e["op"] for e in events) != list(range(1, sent + 1)):
+        raise ValueError("Incomplete schedule. Retaining trial.")
+    start, end = timing[0]
+    report = baseline.summarize(events, start, end, operation="backfill")
+    if any(set(report[k]) != {"before", "during", "after"} for k in ("scheduled", "queued")):
+        raise ValueError("Traffic did not span the backfill. Retaining trial.")
+    scanned = sum(b.scanned for b in batches)
+    inserted = sum(b.inserted for b in batches)
+    seconds = (end - start) / baseline.SECOND
+    report.update(
+        rate=baseline.RATE, workers=len(clients), batch_size=BATCH_SIZE, batches=len(batches),
+        retries=sum(b.retries for b in batches), scanned=scanned, inserted=inserted,
+        scanned_per_second=scanned / seconds, inserted_per_second=inserted / seconds,
+        last_key=batches[-1].last_key, through_key=batches[0].through_key,
+        slowest_during=max((e for e in events if start <= e["scheduled_ns"] < end),
+                           key=lambda e: e["latency_ms"]),
+    )
+    return events, report
+
+
+def main():
+    name = f"backfill_{uuid4().hex[:12]}"
+    folder = Path("runs") / name
+    folder.mkdir(parents=True)
+    print(f"Saving results under {folder}", flush=True)
+    search = sql.SQL("SET search_path TO {}").format(sql.Identifier(name))
+    with connect_demo() as admin:
+        admin.autocommit = True
+        admin.execute("SET lock_timeout = '150ms'")
+        before = retry_lock(lambda: baseline.check_source(admin))
+        # Budget one fresh seed copy in addition to the normal migration estimate.
+        estimate = estimate_extra_bytes(admin, "benchmark", "orders", "amount")
+        check_space(estimate + estimate // 2, demo_free_bytes())
+        print(f"Copying {baseline.ROWS:,} seed rows into {name}", flush=True)
+        retry_lock(lambda: baseline.copy_orders(admin, "benchmark", name, baseline.ROWS))
+        admin.execute(search)
+        prepare_receipts(admin)
+        retry_lock(lambda: admin.execute("ANALYZE orders"))
+        with migration_guard(name, "orders") as owner:
+            create_shadow(owner, name, "orders", "amount")
+            run = resume(owner, load_run(owner, name, "orders"))
+            print(f"Scheduling {baseline.RATE} requests/s with triggers active", flush=True)
+            events, result = measure(owner, run, folder, search)
+            result.update(run=name, postgres=admin.info.parameter_status("server_version"),
+                          source_before=before)
+            baseline.save(folder / "results.json", result)
+            print("Traffic drained. Checking receipts and both tables.", flush=True)
+            result["verified_writes"] = baseline.verify(admin, events, folder / "receipts.csv")
+            comparison = retry_lock(lambda: compare_orders(admin))
+            result["comparison"] = comparison
+            result["source_after"] = retry_lock(lambda: baseline.check_source(admin))
+            baseline.save(folder / "results.json", result)
+            current = load_run(owner, name, "orders")
+            if (current.last_key != result["last_key"] or result["errors"]
+                    or any(comparison[k] for k in ("missing", "extra", "different"))):
+                raise ValueError("Trial failed. Retaining the schema and results for inspection.")
+            abort(owner, current)
+
+        def cleanup():
+            with admin.transaction():
+                admin.execute("DROP TABLE orders, load_writes, __shadowswap_runs")
+                admin.execute(sql.SQL("DROP SCHEMA {}").format(sql.Identifier(name)))
+
+        retry_lock(cleanup)
+        print(f"Verified and removed {name}. See {folder / 'results.json'}")
+
+
+if __name__ == "__main__":
+    main()

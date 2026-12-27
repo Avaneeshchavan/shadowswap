@@ -539,8 +539,8 @@ a recovery record.
 valid. `save_progress()` requires the guarded transaction and checks the
 previous key. It cannot commit on its own. A test wrote a single fixture
 row and key 1, then killed the process either side of commit. Both were
-absent before commit and present after it. Actual batches are the next
-lesson.
+absent before commit and present after it. Step 8 repeats the experiment
+with the real copier.
 
 **Failure checks.** The first test found no state table. The next tests
 caught a stale phase and a replacement shadow with matching columns.
@@ -578,23 +578,114 @@ high ID could make a nearly empty shadow appear complete. Only the
 copier advances the checkpoint. Committing trigger definitions and
 metadata together avoids orphaned triggers and duplicate installation.
 
+## Week 2, Step 8 — batched backfill
+
+**Decision.** Once the mirror is active, `backfill()` in
+`shadowswap/backfill.py` takes the largest live key as the upper bound
+for this pass. Inserts beyond that point already reach the shadow by
+trigger. A restart can take a fresh upper bound. Each `copy_batch()`
+checks the guarded run and mirror, then locks the next source rows in
+primary-key order with `FOR UPDATE`. A gap in the keys costs no extra
+batch. The app can still change rows outside the batch.
+
+**Example.** The app updates IDs 1 and 2 before the first batch scans
+them. Both are already mirrored, so `ON CONFLICT (id) DO NOTHING` inserts
+zero rows. The checkpoint still advances to 2. The next batch copies
+ID 5. An insert of ID 1,000,001 between batches reaches the shadow
+immediately and leaves the checkpoint at 5. Other unique violations
+fail the batch.
+
+**Two forced races.** In `tests/test_backfill.py`, a test-only check on
+the shadow pauses the copier after reading order 1 at 10 cents. A second
+session deletes it or changes the amount to 777. The test observes the
+lock wait with `pg_blocking_pids()` and releases the pause. Both tests
+ran against the same three versions of the copier.
+
+| Copier behavior | Delete test | Update test |
+| --- | --- | --- |
+| Unlocked read and overwrite on conflict | Failed, resurrected (1, 10) | Failed, shadow held 10 |
+| Unlocked read and ignore primary-key conflicts | Failed, resurrected (1, 10) | Passed, shadow held 777 |
+| Lock source rows and ignore primary-key conflicts | Passed, row absent | Passed, shadow held 777 |
+
+A delete leaves no duplicate key. Holding the source row lock until
+commit ensures the waiting delete fires its trigger after the copy.
+Two more tests let the app lock first. After it committed, the copier
+skipped the deleted row and preserved the new amount in the update case.
+
+**Two-row conflict.** The app updates 2, then 1. The copier locks 1,
+then waits on 2. The test observed both wait directions. The copier uses
+the smaller of 150 ms and half its session's `deadlock_timeout` per lock
+wait. On a lock timeout it releases the entire batch before backing off.
+The test paused the first scheduled 200 ms backoff to inspect both
+committed app writes and a NULL checkpoint. One retry scanned 1, 2 and
+5 and inserted only 5. The app needed no retry. The retry limit is ten
+attempts, and this test assumes the app uses the demo's deadlock timeout.
+
+**Crash boundary.** `save_progress()` and the shadow inserts share the
+transaction. Forcing a checkpoint constraint failure left no copies.
+The recovery tests killed a Python worker after saving key 1, immediately
+before or after commit. Before commit, both the copy and checkpoint
+disappeared. After commit, both survived. A new guarded session completed
+the remaining rows in either case. The mirror stayed active.
+
+### One local 10M-row trial
+
+`python3.13 -m shadowswap.backfill_trial` created a fresh copy of
+`benchmark.orders` on PostgreSQL 16.15 in Docker. Four workers scheduled
+100 total requests/s with automatic prepared statements enabled. The
+mirror ran through 10 seconds of warmup, copying and 10 more seconds
+of traffic. The backfill timer includes lock waits and commits. It
+excludes setup, verification, cleanup and any swap.
+
+| Measurement | Observed |
+| --- | ---: |
+| Elapsed time for 2,000 batches of 5,000 rows | 58.190 s |
+| Source rows scanned | 10,000,000 at 171,850/s |
+| Rows inserted by the copier | 9,999,036 at 171,833/s |
+| Rows already mirrored when visited | 964 |
+| Backfill lock retries during the trial | 0 |
+| Requests scheduled during copy / total | 5,819 / 7,820 |
+| Slowest request scheduled during copy | 225.504 ms |
+| Slowest request overall, during cooldown | 263.630 ms |
+| App errors / unmatched write receipts | 0 / 0 |
+| Missing / extra / different rows | 0 / 0 / 0 |
+
+Latency runs from scheduled arrival through completion. Update 5,845
+took 38.435 ms waiting and 187.070 ms in service. Update 7,301 was
+scheduled after the copy finished and had the overall maximum. These
+durations do not identify the cause of either delay.
+
+All 5,864 confirmed writes matched the database receipts. There were
+1,956 inserts and 1,952 deletes, leaving four extra live orders. The
+largest key when copying began was 10,000,249. Receipts 1,001 and 1,005
+show that order being inserted and then deleted. The last scanned key
+was 10,000,000. After traffic drained, a full join compared every ID and
+amount in one snapshot. Each table held 10,000,004 rows. The runner
+checked the seed and sequence before and after, then removed the trial
+schema. Local evidence is in `runs/backfill_add3b235d93a/results.json`,
+`traffic.jsonl` and `receipts.csv` in the same folder.
+
+The full suite passed 140 tests in 86.06 seconds with both opt-in
+autovacuum probes enabled.
+
+### Step 8 quiz — passed
+
+1. Why not rely on `ON CONFLICT (id) DO NOTHING` alone when order 1 is deleted?
+2. The app locks 2 first and the copier locks 1 first. How can both finish when each needs the other row?
+3. What breaks if a batch commits its checkpoint at 5 and crashes before committing the copied rows?
+
+A delete can leave a free key for a stale insert. In the two-row test
+the copier timed out first, released its locks and retried. The retry
+loop catches lock acquisition failures (`55P03`). A detected deadlock
+(`40P01`) would propagate. Saving key 5 separately could make recovery
+skip every uncommitted row through 5.
+
 ## Week 2 — planned decisions and interview questions
-
-**Why copy in primary-key order?** A stable key lets the next batch start
-after the last completed key. Save the checkpoint and copied rows in one
-transaction so a crash cannot advance progress past missing rows. Test
-nonconsecutive keys and gaps.
-
-**Why isn't ignoring duplicate IDs enough?** A delete can remove the
-shadow row after the copier reads an old value. Then there is no duplicate
-to stop a stale insert. Test both orders of that race and verify a newer
-update also survives. Keep the copier's lock timeout shorter than the
-deadlock check and retry the entire batch if it cannot get a lock.
 
 **Why recheck before swapping?** Dependencies can appear after preflight.
 Check again under the final lock. Refuse unsupported dependencies to avoid
-leaving them attached to the retired table. The online path has no
-benchmark results yet.
+leaving them attached to the retired table. The swap still needs its
+own measurements.
 
 **Open swap decision.** When autovacuum holds a conflicting lock, test
 how the swap's `lock_timeout` should compare with `deadlock_timeout`.

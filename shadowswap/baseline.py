@@ -70,7 +70,7 @@ def timed_request(send, origin, due, queued):
     return event
 
 
-def summarize(events, start, end):
+def summarize(events, start, end, *, operation="alter"):
     def phase(t):
         if t < start:
             return "before"
@@ -79,9 +79,9 @@ def summarize(events, start, end):
     completed = sorted(e["finished_ns"] for e in events)
     left, right = max(pairwise(completed), key=lambda gap: gap[1] - gap[0])
     return {
-        "alter_start_ns": start,
-        "alter_end_ns": end,
-        "alter_ms": (end - start) / 1e6,
+        f"{operation}_start_ns": start,
+        f"{operation}_end_ns": end,
+        f"{operation}_ms": (end - start) / 1e6,
         "slowest": max(events, key=lambda e: e["latency_ms"]),
         "gap_start_ns": left,
         "gap_end_ns": right,
@@ -119,7 +119,7 @@ def rewrite(admin, schema, origin, attempts):
     return retry_lock(attempt)
 
 
-def traffic(admin, clients, run_id, output, attempts):
+def traffic(admin, clients, run_id, output, attempts, *, operation=rewrite):
     # A blocked connection cannot slow the producer. Each worker has a FIFO.
     queues = [SimpleQueue() for _ in clients]
     log_lock = Lock()
@@ -140,11 +140,11 @@ def traffic(admin, clients, run_id, output, attempts):
 
     with ThreadPoolExecutor(max_workers=len(clients) + 1) as pool:
         jobs = [pool.submit(consume, i) for i in range(len(clients))]
-        alter = pool.submit(rewrite, admin, run_id, origin, attempts)
+        action = pool.submit(operation, admin, run_id, origin, attempts)
         try:
             for index in count():
                 due = origin + index * SECOND // RATE
-                if alter.done() and due >= alter.result() + AFTER * SECOND:
+                if action.done() and due >= action.result() + AFTER * SECOND:
                     break
                 for job in jobs:
                     if job.done():

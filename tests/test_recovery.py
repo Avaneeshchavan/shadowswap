@@ -6,6 +6,7 @@ import sys
 import pytest
 from psycopg import errors
 
+from shadowswap.backfill import backfill, copy_batch
 from shadowswap.db import connect_demo
 from shadowswap.guard import migration_guard
 from shadowswap.seed import seed_orders
@@ -82,13 +83,7 @@ def test_resume_recognizes_mirrored_rows_and_preserves_checkpoint(app):
         active = resume(owner, run)
         assert active.phase == "mirroring"
         app.execute("UPDATE orders SET amount = 777 WHERE id = 2")
-        # A single fixture row stands in for the next lesson's copier.
-        with owner.transaction():
-            owner.execute("""
-                INSERT INTO recovery_test.orders__shadow OVERRIDING SYSTEM VALUE VALUES (1, 10)
-            """)
-            save_progress(owner, active, 1)
-            assert load_run(app, "recovery_test", "orders").last_key is None
+        assert copy_batch(owner, active, 1).last_key == 1
     with migration_guard("recovery_test", "orders") as owner:
         recovered = resume(owner, load_run(owner, "recovery_test", "orders"))
         assert recovered.last_key == 1
@@ -129,7 +124,7 @@ def test_recovery_refuses_changed_objects(app, operation, ddl):
 # Pause only this test worker. No timing sleeps or kill switches in the tool.
 WORKER = """
 import sys
-from shadowswap import recovery, shadow, triggers
+from shadowswap import backfill, recovery, shadow, triggers
 from shadowswap.guard import migration_guard
 from shadowswap.recovery import resume
 from shadowswap.state import load_run, save_progress
@@ -147,6 +142,11 @@ def record_shadow(*args):
     create_record(*args)
     pause('during_shadow')
 
+def checkpoint(*args):
+    save_progress(*args)
+    pause('during_checkpoint')
+
+backfill.save_progress = checkpoint
 shadow.demo_free_bytes = lambda: 10**9
 create_record = shadow.record_shadow
 shadow.record_shadow = record_shadow
@@ -160,10 +160,7 @@ with migration_guard('recovery_test', 'orders') as owner:
     pause('mirroring')
     if sys.argv[1] == 'during_abort':
         recovery.abort(owner, run)
-    with owner.transaction():
-        owner.execute('INSERT INTO recovery_test.orders__shadow OVERRIDING SYSTEM VALUE VALUES (1, 10)')
-        save_progress(owner, run, 1)
-        pause('during_checkpoint')
+    backfill.copy_batch(owner, run, 1)
     pause('checkpoint')
 """
 
@@ -218,6 +215,13 @@ def test_fresh_process_resumes_after_sigkill(app, stage):
         assert current.objects == saved.objects
     app.execute("UPDATE orders SET amount = amount + 1 WHERE id = 2")
     assert app.execute("SELECT * FROM orders__shadow WHERE id = 2").fetchone() == (2, 778)
+    with migration_guard("recovery_test", "orders") as owner:
+        batches = list(backfill(owner, current, batch_size=2))
+    assert sum(b.scanned for b in batches) == (2 if stage == "checkpoint" else 3)
+    assert load_run(app, "recovery_test", "orders").last_key == 3
+    assert app.execute("SELECT * FROM orders__shadow ORDER BY id").fetchall() == [
+        (1, 10), (2, 778), (3, 30)
+    ]
 
 
 @pytest.mark.parametrize("stage", ["shadow_ready", "mirroring", "checkpoint"])

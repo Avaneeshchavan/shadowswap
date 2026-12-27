@@ -2,15 +2,47 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–7 passed.** Next is batched backfill. Keep the benchmark
-seed unchanged and run live traffic on a fresh copy.
+**Week 2, Steps 1–8 passed.** Next, repeat the benchmark with controls,
+compare source row locks and plan the swap. Verification at a consistent
+snapshot comes before implementing the swap. The autovacuum timeout
+experiment for the swap remains open.
+
+### Week 2, Step 8 — batched backfill
+
+- `shadowswap/backfill.py` copies a guarded, mirroring run. Iterate
+  `backfill(owner, run, batch_size=5000)` to commit one primary-key
+  range at a time. After a restart, reacquire the guard, call
+  `resume(owner, load_run(owner, schema, table, run_id))` and iterate
+  from the returned run. Triggers stay active after the last batch.
+- First reproduced a resurrected delete and an overwrite of 777 with 10.
+  Ignoring primary-key conflicts fixed the stale update. Locking the
+  source rows through commit also fixed the delete. Both app-first
+  cases passed. The forced two-row clash made the copier roll back
+  and retry once. The app committed both updates.
+- A failed checkpoint rolled back the whole batch. A SIGKILL before
+  commit left neither the copied row nor its key. Both survived a kill
+  after commit. Recovery finished copying in both cases.
+- `python3.13 -m shadowswap.backfill_trial` ran on one fresh 10M copy
+  with four workers at 100 requests/s. In 58.190 s, 2,000 committed
+  batches scanned 171,850 rows/s and inserted 171,833 rows/s. Slowest
+  app request scheduled during copy was 225.504 ms. The overall maximum
+  of 263.630 ms came afterward. Both include queue time.
+- Zero errors in 7,820 requests. All 5,864 confirmed writes matched
+  receipts. After traffic stopped, both tables held 10,000,004 rows
+  with zero missing, extra or different rows. The runner removed its
+  scratch schema and rechecked the unchanged seed. Local evidence is in
+  `runs/backfill_add3b235d93a/`. This measured backfill only.
+- All 140 tests passed in 86.06 seconds with both autovacuum probes
+  enabled. The trial and test schemas were gone afterward. Neither
+  `public.orders` nor `benchmark.orders` had user triggers.
 
 ### Week 2, Step 7 — migration state and recovery
 
+- Passed and pushed to GitHub main at 40897d8.
 - Each source schema has a `__shadowswap_runs` table. Shadow creation,
   trigger installation and pre-swap cleanup commit their state changes
   alongside the database objects. `last_key` starts at NULL. The recovery
-  tests use one explicit fixture row to exercise checkpoint storage.
+  tests originally used one fixture row. Step 8 uses the real copier.
 - Run `python3.13 -m shadowswap.recovery status SCHEMA TABLE` to find
   the active run ID. Use `resume SCHEMA TABLE RUN_ID` to finish installing
   triggers or validate an existing mirror. Use `abort SCHEMA TABLE RUN_ID`
@@ -25,16 +57,6 @@ seed unchanged and run live traffic on a fresh copy.
 - This step covers pre-swap recovery for the local admin role. It does
   not copy batches or recover a committed swap. Treat the metadata table
   as trusted migration data. Do not edit it by hand.
-
-### Next lesson — batched backfill
-
-- Lock source rows in primary-key order and ignore conflicts only on
-  that key. Prove a concurrent delete stays deleted and an older value
-  cannot overwrite a newer one.
-- Force a clash with a multi-row app transaction. Backfill must roll
-  back, back off and retry below `deadlock_timeout` while the app succeeds.
-- Save progress in the batch transaction. Test both sides of commit
-  with process kills, including gaps in the keys.
 
 ### Week 2, Step 6 — mirror triggers
 

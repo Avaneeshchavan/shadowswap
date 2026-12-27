@@ -31,7 +31,7 @@ def _objects(conn, source, function):
 
 def guarded_change(conn, source, mode, change):
     if not conn.autocommit or conn.info.transaction_status != pq.TransactionStatus.IDLE:
-        raise ValueError("Change triggers outside any existing transaction")
+        raise ValueError("Start a guarded change outside any existing transaction")
 
     def attempt():
         with conn.transaction():
@@ -41,7 +41,7 @@ def guarded_change(conn, source, mode, change):
                 SELECT setting::integer FROM pg_settings WHERE name = 'deadlock_timeout'
             """).fetchone()
             if ms < 2:
-                raise ValueError("deadlock_timeout is too short for trigger changes")
+                raise ValueError("deadlock_timeout is too short for guarded changes")
             timeout = f"{min(150, ms // 2)}ms"
             conn.execute("SELECT set_config('lock_timeout', %s, true)", (timeout,))
             conn.execute(sql.SQL("LOCK TABLE ONLY {} IN {} MODE").format(source, mode))

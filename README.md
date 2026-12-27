@@ -5,9 +5,9 @@ bigint while an application keeps reading and writing. The goal is to compare
 a plain `ALTER TABLE` with a copy kept in sync by triggers, followed by a
 short table swap.
 
-**In progress.** The local demo, load generator, live monitor and plain
-ALTER baseline are ready. The online migration tool is still ahead.
-Use a disposable local database.
+**In progress.** The local demo can mirror writes and backfill the shadow
+in batches. The final table swap is still ahead. Use a disposable local
+database.
 
 ## v1 limits
 
@@ -115,6 +115,25 @@ The runner checks all final rows against the seed and the receipts before
 removing its own trial tables. A failed check retains that trial for
 inspection. The original table never receives workload traffic from this
 command.
+
+## Repeat the backfill trial
+
+With the same untouched 10M-row seed, run one trial in a fresh schema.
+
+```sh
+python3 -m shadowswap.backfill_trial
+```
+
+The runner installs the mirror, starts the same four-client workload and
+waits 10 seconds before copying batches of 5,000 rows. Traffic continues
+for 10 seconds after backfill. The timer includes batch commits and
+retries. Setup, final checks and cleanup happen outside that timer.
+
+After traffic drains, the runner checks client confirmations against
+database receipts and compares every ID and amount in both tables. A
+successful run removes its trial schema and leaves `results.json`,
+`traffic.jsonl` and `receipts.csv` in `runs/backfill_<id>/`. The trial
+never swaps tables.
 
 ## Week 1 baseline results
 
