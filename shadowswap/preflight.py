@@ -1,7 +1,8 @@
 import psycopg
 
 
-def preflight(conn: psycopg.Connection, schema: str, table: str, column: str) -> str:
+def preflight(conn: psycopg.Connection, schema: str, table: str, column: str, *,
+              mirror_trigger_oids=()) -> str:
     """Check table shape and dependencies without writes and return the key name."""
     row = conn.execute(
         """
@@ -46,6 +47,8 @@ def preflight(conn: psycopg.Connection, schema: str, table: str, column: str) ->
                  WHEN EXISTS (
                      SELECT 1 FROM pg_catalog.pg_trigger AS tr
                      WHERE tr.tgrelid = t.oid AND NOT tr.tgisinternal
+                       AND NOT (tr.oid = ANY(%s::oid[])
+                                AND tr.tgname IN ('shadowswap_rows', 'shadowswap_truncate'))
                  ) THEN 'has a user-defined trigger'
                  WHEN t.relacl <> acldefault('r', t.relowner)
                    THEN 'has nondefault table privileges'
@@ -80,7 +83,7 @@ def preflight(conn: psycopg.Connection, schema: str, table: str, column: str) ->
           ON key_col.attrelid = t.oid AND key_col.attnum = pk.conkey[1]
         WHERE n.nspname::text = %s AND t.relname::text = %s
         """,
-        (column, schema, table),
+        (list(mirror_trigger_oids), column, schema, table),
     ).fetchone()
 
     name = f"{schema}.{table}"

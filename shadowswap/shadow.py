@@ -5,6 +5,7 @@ from shadowswap.baseline import retry_lock
 from shadowswap.disk import check_space, demo_free_bytes, estimate_extra_bytes
 from shadowswap.guard import require_guard
 from shadowswap.preflight import preflight
+from shadowswap.state import record_shadow
 
 
 def _detach_serial_default(conn, source, shadow, key):
@@ -55,6 +56,7 @@ def create_shadow(conn: psycopg.Connection, schema: str, table: str, column: str
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} TYPE bigint").format(
                 shadow, sql.Identifier(column)
             ))
+            record_shadow(conn, schema, table, column, key, name)
 
     retry_lock(attempt)
     return name

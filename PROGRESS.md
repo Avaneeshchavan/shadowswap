@@ -2,20 +2,51 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–6 passed.** Next is persistent migration state and a
-process kill test for resume and abort. Backfill is a separate lesson
-after that quiz. Keep the benchmark seed unchanged.
+**Week 2, Steps 1–7 passed.** Next is batched backfill. Keep the benchmark
+seed unchanged and run live traffic on a fresh copy.
+
+### Week 2, Step 7 — migration state and recovery
+
+- Each source schema has a `__shadowswap_runs` table. Shadow creation,
+  trigger installation and pre-swap cleanup commit their state changes
+  alongside the database objects. `last_key` starts at NULL. The recovery
+  tests use one explicit fixture row to exercise checkpoint storage.
+- Run `python3.13 -m shadowswap.recovery status SCHEMA TABLE` to find
+  the active run ID. Use `resume SCHEMA TABLE RUN_ID` to finish installing
+  triggers or validate an existing mirror. Use `abort SCHEMA TABLE RUN_ID`
+  to remove the verified pre-swap objects and record the abort. Both
+  commands reacquire the table guard. A detached mirror can only abort.
+- Ten tests killed a disposable Python worker with SIGKILL. A separate
+  walkthrough confirmed that an update to 777 cents still mirrored while
+  the worker was dead. Fresh processes resumed and aborted. Both that
+  update and a subsequent insert survived on the source.
+- All 25 recovery tests passed. The full suite with both autovacuum
+  experiments enabled passed 126 tests in 89.25 seconds.
+- This step covers pre-swap recovery for the local admin role. It does
+  not copy batches or recover a committed swap. Treat the metadata table
+  as trusted migration data. Do not edit it by hand.
+
+### Next lesson — batched backfill
+
+- Lock source rows in primary-key order and ignore conflicts only on
+  that key. Prove a concurrent delete stays deleted and an older value
+  cannot overwrite a newer one.
+- Force a clash with a multi-row app transaction. Backfill must roll
+  back, back off and retry below `deadlock_timeout` while the app succeeds.
+- Save progress in the batch transaction. Test both sides of commit
+  with process kills, including gaps in the keys.
 
 ### Week 2, Step 6 — mirror triggers
 
+- Passed and pushed to GitHub main at ae8e32f.
 - `install_triggers()` in `shadowswap/triggers.py` installs two triggers
   on the guarded table. Inserts and updates mirror the full row with
   explicit IDs in the app transaction. Deletes use the old key. Reject
   key changes and TRUNCATE. Existing rows are still uncopied.
 - For pre-swap abort, pass the returned `InstalledTriggers` to
   `remove_triggers()`. It verifies object IDs and definitions and leaves
-  both tables intact. Keep this record in memory for now. Durable tracking
-  for restart and checking our own triggers at swap remain future work.
+  both tables intact. Step 7 now records these identities in PostgreSQL.
+  The final swap still needs to recheck them.
 - Trigger changes use up to ten attempts with rollback and backoff. Each
   lock wait is capped at 150 ms and half the session's `deadlock_timeout`.
   A separate 1,500 ms probe interrupted regular autovacuum on a disposable

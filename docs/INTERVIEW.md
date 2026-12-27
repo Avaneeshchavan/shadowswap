@@ -518,6 +518,66 @@ An upsert inserts a row that the copier has yet to reach. Short lock
 waits limit how long writers queue behind each attempt. Checking the
 installed definitions and IDs protects unrelated replacement triggers.
 
+## Week 2, Step 7 — migration state and recovery
+
+**Decision.** In `shadowswap/state.py`, `record_shadow()` writes one run
+ID, the source and shadow names and object IDs, the target and key columns,
+and the first phase. `change_phase()` records the two triggers and their
+function, including definitions and trigger enablement. The state change
+and the DDL share a [transaction](https://www.postgresql.org/docs/16/tutorial-transactions.html).
+A local file written after commit could leave an installed mirror without
+a recovery record.
+
+| Saved phase | Recovery action |
+| --- | --- |
+| `shadow_ready` | Check the two tables and install the missing mirror. |
+| `mirroring` | Recheck identities, definitions and schema. Keep the existing rows and checkpoint. |
+| `detached` | Finish abort only. Writes may have stopped reaching the shadow. |
+| `aborted` | Repeating this abort leaves later runs alone. |
+
+**Checkpoint.** `last_key` begins at NULL so zero and negative keys are
+valid. `save_progress()` requires the guarded transaction and checks the
+previous key. It cannot commit on its own. A test wrote a single fixture
+row and key 1, then killed the process either side of commit. Both were
+absent before commit and present after it. Actual batches are the next
+lesson.
+
+**Failure checks.** The first test found no state table. The next tests
+caught a stale phase and a replacement shadow with matching columns.
+Forcing the state write to fail rolled back both triggers and the function.
+An unmarked copy of the state table also fooled an early abort check.
+The tool now checks the table marker. The local admin is trusted, and
+the marker does not protect against deliberate metadata edits.
+
+**Process test.** The first pause signal shared a buffered stream with
+the disk estimate, causing two timeouts. A separate pipe now tells the
+test exactly when to kill the worker. Ten cases cover interrupted shadow
+creation, installation, checkpoint and abort, plus recovery from committed
+phases. A dependent view forced cleanup to roll back, leaving the live
+mirror working. No test terminated an app session. All 25 recovery
+tests passed. The full run including both autovacuum probes passed
+126 tests in 89.25 seconds.
+
+**Walkthrough.** In `recovery_walk.orders`, the test killed worker 15271
+with SIGKILL (exit -9). Updating order 2 from 20 to 777 cents still
+reached the shadow. A fresh process called `resume()` in
+`shadowswap/recovery.py` and kept shadow OID 34177 and all three mirror
+object IDs. A live insert got ID 4. Another process called `abort()`.
+It verified ownership and removed the triggers, function and shadow in
+one transaction with restrictive drops. The source retained all four
+rows, including `(2, 777)` and `(4, 40)`. This was a disposable schema.
+
+### Step 7 quiz — passed
+
+1. How did order 2 reach the shadow while the Python process was dead?
+2. Why not infer copy progress from the largest ID in the shadow?
+3. What breaks if trigger installation commits before the migration record is updated?
+
+PostgreSQL keeps mirroring writes after a worker dies. A newly inserted
+high ID could make a nearly empty shadow appear complete. Only the
+copier advances the checkpoint. Committing trigger definitions and
+metadata together avoids orphaned triggers and duplicate installation.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

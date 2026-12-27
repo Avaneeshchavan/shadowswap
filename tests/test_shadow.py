@@ -34,7 +34,8 @@ def test_creates_empty_shadow_and_widens_only_its_amount(orders_db):
     assert orders_db.execute("""
         SELECT table_name, column_name, data_type, is_nullable, identity_generation
         FROM information_schema.columns
-        WHERE table_schema = 'shadow_test' ORDER BY table_name, ordinal_position
+        WHERE table_schema = 'shadow_test' AND table_name IN ('orders', 'orders__shadow')
+        ORDER BY table_name, ordinal_position
     """).fetchall() == [
         ("orders", "id", "integer", "NO", "ALWAYS"),
         ("orders", "amount", "integer", "NO", None),

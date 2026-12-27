@@ -7,6 +7,7 @@ from psycopg import pq, sql
 from shadowswap.baseline import retry_lock
 from shadowswap.guard import require_guard
 from shadowswap.preflight import preflight
+from shadowswap.state import change_phase, load_run, verify_tables
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ class InstalledTriggers:
 def _objects(conn, source, function):
     # CREATE OR REPLACE can change a definition without changing its OID.
     return tuple(conn.execute("""
-        SELECT oid, pg_get_triggerdef(oid) FROM pg_trigger
+        SELECT oid, tgenabled::text || ' ' || pg_get_triggerdef(oid) FROM pg_trigger
         WHERE tgrelid = %s::regclass AND tgname IN ('shadowswap_rows', 'shadowswap_truncate')
         UNION ALL
         SELECT oid, pg_get_functiondef(oid) FROM pg_proc WHERE oid = to_regprocedure(%s)
@@ -28,7 +29,7 @@ def _objects(conn, source, function):
     """, (source.as_string(conn), function.as_string(conn) + "()")))
 
 
-def _change_triggers(conn, source, mode, change):
+def guarded_change(conn, source, mode, change):
     if not conn.autocommit or conn.info.transaction_status != pq.TransactionStatus.IDLE:
         raise ValueError("Change triggers outside any existing transaction")
 
@@ -50,7 +51,7 @@ def _change_triggers(conn, source, mode, change):
     return retry_lock(attempt)
 
 
-def _mirror_columns(conn, source, shadow, column, key):
+def mirror_columns(conn, source, shadow, column, key, *, require_empty):
     def shape(relation):
         return conn.execute("""
             SELECT attname, atttypid::regtype::text, atttypmod, attgenerated, attnotnull
@@ -74,8 +75,10 @@ def _mirror_columns(conn, source, shadow, column, key):
               SELECT 1 FROM pg_trigger WHERE tgrelid = pk.conrelid AND NOT tgisinternal
           )
     """, (shadow.as_string(conn), key)).fetchone()
-    if not valid or conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(shadow)).fetchone():
-        raise ValueError("Expected an empty shadow with a matching primary key and no user triggers")
+    if not valid:
+        raise ValueError("Expected a shadow with a matching primary key and no user triggers")
+    if require_empty and conn.execute(sql.SQL("SELECT 1 FROM {} LIMIT 1").format(shadow)).fetchone():
+        raise ValueError("Expected an empty shadow before installing triggers")
     return [name for name, _, _, generated, _ in expected if not generated]
 
 
@@ -116,9 +119,13 @@ def install_triggers(conn, schema, table, column) -> InstalledTriggers:
     def install():
         key = preflight(conn, schema, table, column)
         conn.execute(sql.SQL("LOCK TABLE ONLY {} IN SHARE ROW EXCLUSIVE MODE").format(shadow))
-        (oid,) = conn.execute("SELECT %s::regclass::oid", (source.as_string(conn),)).fetchone()
+        run = load_run(conn, schema, table)
+        verify_tables(conn, run)
+        if (run.phase, run.column, run.key) != ("shadow_ready", column, key):
+            raise ValueError("Migration state does not match this trigger installation")
+        oid = run.source_oid
         function = sql.Identifier(schema, f"shadowswap_mirror_{oid}")
-        columns = _mirror_columns(conn, source, shadow, column, key)
+        columns = mirror_columns(conn, source, shadow, column, key, require_empty=True)
         body = _mirror_body(shadow, key, columns)
         conn.execute(sql.SQL("""
             CREATE FUNCTION {}() RETURNS trigger LANGUAGE plpgsql
@@ -132,9 +139,24 @@ def install_triggers(conn, schema, table, column) -> InstalledTriggers:
             CREATE TRIGGER shadowswap_truncate BEFORE TRUNCATE ON {}
             FOR EACH STATEMENT EXECUTE FUNCTION {}()
         """).format(source, function))
-        return InstalledTriggers(schema, table, oid, _objects(conn, source, function))
+        objects = _objects(conn, source, function)
+        change_phase(conn, run, "mirroring", objects)
+        return InstalledTriggers(schema, table, oid, objects)
 
-    return _change_triggers(conn, source, sql.SQL("SHARE ROW EXCLUSIVE"), install)
+    return guarded_change(conn, source, sql.SQL("SHARE ROW EXCLUSIVE"), install)
+
+
+def verify_mirror(conn, run):
+    source = sql.Identifier(run.schema, run.table)
+    function = sql.Identifier(run.schema, f"shadowswap_mirror_{run.source_oid}")
+    if _objects(conn, source, function) != run.objects:
+        raise ValueError("Installed triggers or function changed. Refusing recovery.")
+
+
+def drop_mirror(conn, source, function):
+    conn.execute(sql.SQL("DROP TRIGGER shadowswap_rows ON {}").format(source))
+    conn.execute(sql.SQL("DROP TRIGGER shadowswap_truncate ON {}").format(source))
+    conn.execute(sql.SQL("DROP FUNCTION {}() RESTRICT").format(function))
 
 
 def remove_triggers(conn, installed: InstalledTriggers) -> None:
@@ -151,8 +173,10 @@ def remove_triggers(conn, installed: InstalledTriggers) -> None:
             return
         if current != installed.objects:
             raise ValueError("Installed triggers or function changed. Refusing removal.")
-        conn.execute(sql.SQL("DROP TRIGGER shadowswap_rows ON {}").format(source))
-        conn.execute(sql.SQL("DROP TRIGGER shadowswap_truncate ON {}").format(source))
-        conn.execute(sql.SQL("DROP FUNCTION {}() RESTRICT").format(function))
+        run = load_run(conn, installed.schema, installed.table)
+        if run.phase != "mirroring" or run.objects != current:
+            raise ValueError("Stored trigger identities changed. Refusing removal.")
+        drop_mirror(conn, source, function)
+        change_phase(conn, run, "detached")
 
-    _change_triggers(conn, source, sql.SQL("ACCESS EXCLUSIVE"), remove)
+    guarded_change(conn, source, sql.SQL("ACCESS EXCLUSIVE"), remove)
