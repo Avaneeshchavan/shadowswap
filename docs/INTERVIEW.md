@@ -443,6 +443,81 @@ rollback can leave the highest issued value above every stored ID.
 Check sequence state as well as stored IDs. An accidental default on
 the serial copy could consume another live ID and mismatch the rows.
 
+## Week 2, Step 6 — mirror triggers
+
+**Example.** Order 2 started at 20 cents and the shadow was empty.
+In `tests/test_triggers.py`, an app update to 777 created the shadow row.
+Another update changed that row to 778. A plain UPDATE on an empty
+shadow would silently affect zero rows. The row trigger uses
+[`ON CONFLICT`](https://www.postgresql.org/docs/16/sql-insert.html) on
+the primary key to insert or update the full writable row. The source
+supplies the ID. Only a delete uses the old key to remove a row.
+
+**Atomicity.** Both tables change in the app transaction. Another
+connection could not see uncommitted mirror writes. Rolling back a mix
+of inserts, updates and deletes restored both tables. A failed shadow
+constraint also rolled back the live update. A changed key raises an
+error. [TRUNCATE fires statement triggers](https://www.postgresql.org/docs/16/sql-createtrigger.html),
+so it has a separate guard.
+
+**Safe removal.** `install_triggers()` and `remove_triggers()` each use one
+transaction under the table guard. Keep the returned object IDs and
+definitions for removal. Tests caught an unsafe cleanup when a replacement
+trigger kept its OID but called another function. Cleanup now refuses
+changes, preserves unrelated triggers and can be repeated. If the
+function has another dependent, both trigger drops roll back. The
+in-memory record still needs durable storage for crash recovery.
+
+### Trigger installation and autovacuum
+
+**Experiment.** On local PostgreSQL 16.15, `deadlock_timeout` was 1 s.
+The opt-in tests use disposable 200,000-row tables with slower vacuum
+settings on those tables alone. The observer matched `pg_blocking_pids`,
+`pg_locks`, `pg_stat_activity` and `pg_stat_progress_vacuum` during
+each wait. [CREATE TRIGGER](https://www.postgresql.org/docs/16/explicit-locking.html)
+requested `ShareRowExclusiveLock` while the worker held
+`ShareUpdateExclusiveLock` on the same relation.
+
+An initial 1,500 ms probe acquired the lock in 968.7 ms. It finished
+before the threshold, so we slowed the scratch scan further. In the
+repeat, PID 61022 waited behind worker 61242. With a 150 ms timeout the
+statement failed with `55P03` in 159.8 ms and the worker kept scanning.
+With 1,500 ms it acquired the lock in 1,014.2 ms. The server logged
+automatic cancellation of that worker at block 118 of 885. Timings
+include the client call and rollback. Neither probe left a trigger.
+
+**Decision.** A long wait can interrupt maintenance and delay later
+writers. [Anti-wraparound vacuum](https://www.postgresql.org/docs/16/routine-vacuuming.html#AUTOVACUUM)
+is exempt from automatic interruption. For trigger installation and
+removal use the smaller of 150 ms and half the session's deadlock
+timeout, rounded down to milliseconds. Refuse a setting too small for
+a positive timeout. Roll back and retry only lock failures, up to ten
+attempts. This limits individual waits. A long blocker can exhaust the
+attempts. The swap needs its own experiment.
+
+In a separate run, the actual installer (PID 61006) waited behind
+autovacuum worker 61004. Five attempts timed out. Installation then
+succeeded, an update to order 2 mirrored 777 cents and removal succeeded.
+No application session was canceled.
+
+**Test history.** The missing module failed first. The insert-only
+version failed four tests for updates, deletes, rollback and key changes.
+Five more cases caught installation on a mismatched or populated shadow.
+The final suite passed all 101 tests in 99.44 seconds including 20 regular
+trigger tests and both opt-in probes. The installer test verified a
+completed vacuum in `pg_stat_all_tables`. These runs used the local admin
+role. Restricted app roles and recovery after a crash remain untested.
+
+### Step 6 quiz — passed
+
+1. When order 2 has never been copied, how does its first update reach the shadow?
+2. Why not raise the installation timeout above `deadlock_timeout` to get past autovacuum?
+3. What breaks if abort cleanup trusts trigger names alone?
+
+An upsert inserts a row that the copier has yet to reach. Short lock
+waits limit how long writers queue behind each attempt. Checking the
+installed definitions and IDs protects unrelated replacement triggers.
+
 ## Week 2 — planned decisions and interview questions
 
 **Why copy in primary-key order?** A stable key lets the next batch start

@@ -2,11 +2,34 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–5 passed.** Next is installing and safely removing
-mirror triggers. Keep the benchmark seed unchanged.
+**Week 2, Steps 1–6 passed.** Next is persistent migration state and a
+process kill test for resume and abort. Backfill is a separate lesson
+after that quiz. Keep the benchmark seed unchanged.
+
+### Week 2, Step 6 — mirror triggers
+
+- `install_triggers()` in `shadowswap/triggers.py` installs two triggers
+  on the guarded table. Inserts and updates mirror the full row with
+  explicit IDs in the app transaction. Deletes use the old key. Reject
+  key changes and TRUNCATE. Existing rows are still uncopied.
+- For pre-swap abort, pass the returned `InstalledTriggers` to
+  `remove_triggers()`. It verifies object IDs and definitions and leaves
+  both tables intact. Keep this record in memory for now. Durable tracking
+  for restart and checking our own triggers at swap remain future work.
+- Trigger changes use up to ten attempts with rollback and backoff. Each
+  lock wait is capped at 150 ms and half the session's `deadlock_timeout`.
+  A separate 1,500 ms probe interrupted regular autovacuum on a disposable
+  table. The swap decision below remains open.
+- To include both real autovacuum tests on the local PostgreSQL 16 demo,
+  run `SHADOWSWAP_VACUUM_TEST=1 python3.13 -m pytest -q -rP`. Allow two
+  vacuum cycles. The comparison can interrupt vacuum on its scratch table.
+- All 101 tests passed in 99.44 seconds with both probes enabled. The
+  installer test verified that autovacuum completed. Both scratch schemas
+  were gone afterward. No user triggers remained on either demo table.
 
 ### Week 2, Step 5 — empty shadow table
 
+- Passed and pushed to GitHub main at 703d26d.
 - `shadowswap/shadow.py` creates `orders__shadow` in the source schema.
   Check space first. Under a source read lock, check the guard's table
   ID again and repeat preflight. Create and widen the empty copy in one
@@ -19,7 +42,7 @@ mirror triggers. Keep the benchmark seed unchanged.
   walkthrough created an empty shadow while an app update was open.
   The app committed 777 cents for order 2 and the next insert got ID 4.
   Both scratch schemas were cleaned up. No demo or benchmark shadow was
-  left behind. No triggers, backfill or swap yet.
+  left behind.
 
 ### Week 2, Step 4 — one migration per table
 
