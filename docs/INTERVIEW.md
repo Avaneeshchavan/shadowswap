@@ -677,8 +677,9 @@ autovacuum probes enabled.
 
 A delete can leave a free key for a stale insert. In the two-row test
 the copier timed out first, released its locks and retried. The retry
-loop catches lock acquisition failures (`55P03`). A detected deadlock
-(`40P01`) would propagate. Saving key 5 separately could make recovery
+loop originally caught lock acquisition failures (`55P03`) alone. The
+verification lesson adds backfill retries for detected deadlocks
+(`40P01`). Saving key 5 separately could make recovery
 skip every uncommitted row through 5.
 
 ### Step 8 follow-up — choosing a row lock
@@ -757,7 +758,10 @@ passed 141 tests in 12.77 s and skipped two opt-in vacuum probes.
 
 ## Swap plan — design only
 
-1. **Verify before pausing writes.** Keep mirroring active. Compare all
+1. **Analyze and verify before pausing writes.** After backfill, run
+   [ANALYZE](https://www.postgresql.org/docs/16/sql-analyze.html) on
+   the populated shadow outside the exclusive lock. Keep the mirror
+   active, use short lock waits and retry on lock contention. Compare all
    keys and values in one consistent snapshot under live traffic. Stop on
    any difference. Do the expensive scan outside the exclusive lock.
 2. **Acquire locks and repeat the safety checks.** Keep the session guard.
@@ -768,13 +772,36 @@ passed 141 tests in 12.77 s and skipped two opt-in vacuum probes.
    to a different object at commit. Abort the attempt if anything changed.
 3. **Hand off IDs and names together.** While writes are fenced, take
    the sequence and table checks below, detach the mirror, retire the old
-   table and promote the shadow. Guard the retired table against writes.
+   table and promote the shadow. Restore original constraint and index
+   names before commit. Guard the retired table against writes.
    Record the completed phase and both table identities in that same
    transaction. Leave deletion of the retired table to later cleanup.
 4. **Reconcile after commit.** Check the live OID, sequence ownership,
    generated IDs and application receipts. Acknowledged writes must be
    present exactly once. Keep an unexplained outcome available for
    inspection and stop automatic cleanup.
+
+**Planner statistics test.** In `tests/test_shadow.py`, the populated
+three-row shadow had no entries in `pg_stats` before manual analysis.
+Afterward, both `id` and `amount` had statistics and `reltuples` was 3.
+At swap time, observe the shadow OID's statistics before the exclusive
+lock request, then verify those statistics belong to the promoted table.
+Test the call order even if autoanalyze has already run.
+
+**Names and application compatibility test.** Record original names and
+match index and constraint definitions to the copies. Refuse ambiguous
+matches or unexpected objects. Move colliding names on the retired
+objects to unused names in the same transaction. A [constraint rename](https://www.postgresql.org/docs/16/sql-altertable.html)
+also renames its backing index. Handle standalone indexes separately.
+The second `tests/test_shadow.py` probe used a fresh shadow. Its
+`ON CONFLICT ON CONSTRAINT orders_pkey` failed with an undefined object.
+After restoring names in a rollback-only test, the upsert updated order
+1 to 777. Both the primary key and its index were named `orders_pkey`,
+the standalone index was `orders_by_amount` and the check constraint
+kept `positive_amount`. Neither test swaps tables. The future integration
+test must repeat the same app statement against `orders` before and
+after commit, check the resulting table OID and compare all original
+names and definitions. On rollback, verify the old names still work.
 
 **Open timeout decision.** Even waiting for the exclusive lock can queue
 later reads and writes. Test a short candidate (the smaller of 150 ms
@@ -833,3 +860,85 @@ keeps that write ordered with the copy. A rolled-back `nextval` still
 uses ID 10, so the next ordinary ID is 11. After a lost commit reply,
 check the phase and table identities first. Switching back after a
 successful swap could hide every new write on the promoted table.
+
+## Week 3, Step 1 — verification under live writes
+
+**Decision.** Use `shadowswap/verify.py` to check the guarded run, both
+table identities, schema and active mirror before scanning. Acquire
+short-timeout `ACCESS SHARE` locks while checking names and reading
+the tables. Ordinary app writes can continue. The verifier checks the
+trigger definitions again before returning success. It keeps the
+mirroring phase and the existing checkpoint. Repeat after a restart
+or repair. A past result cannot certify a later database state.
+
+**One snapshot.** A [single SELECT](https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED)
+joins all live and shadow rows by primary key. A write and its mirror
+commit together. Separate reads could see opposite sides of that commit.
+The full join keeps rows present on just one side. A NULL key indicates
+which side is missing. For matching keys,
+[`ROW(...) IS DISTINCT FROM ROW(...)`](https://www.postgresql.org/docs/16/functions-comparisons.html#ROW-WISE-COMPARISON)
+compares all values including generated columns. Two NULLs match.
+A NULL and an empty string differ. PostgreSQL must have a suitable
+equality comparison for each column. Query errors stop verification.
+Only counts and the smallest mismatched key come back to Python.
+
+**Planted errors.** `tests/test_verify.py` first failed on a missing
+module. After implementation, it checked each fault separately and
+then all three together. Every damaged copy raised `VerificationError`.
+
+| Shadow change | Live / shadow | Missing | Extra | Different | First bad ID |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 3 / 3 | 0 | 0 | 0 | — |
+| Change order 2 from 20 to 999 | 3 / 3 | 0 | 0 | 1 | 2 |
+| Remove order 5 | 3 / 2 | 1 | 0 | 0 | 5 |
+| Add order 99 | 3 / 4 | 0 | 1 | 0 | 99 |
+| All three | 3 / 3 | 1 | 1 | 1 | 2 |
+
+The combined test checked the damaged rows afterward to prove the
+verifier left them available for inspection. The CLI returned a failure
+status for a mismatch at key zero. A busy shadow forced rollback and
+backoff. During backoff the app immediately acquired an exclusive lock
+on the source, proving verification released it.
+
+**Live trial.** On a fresh copy of `benchmark.orders`, the tool widened
+`amount` on the shadow, installed the mirror and backfilled in batches
+of 5,000. Four app workers then scheduled 100 requests/s for 10 seconds
+before verification, throughout the call and for 10 seconds afterward.
+The first comparison matched 10,000,001 rows per side in 2.468 seconds.
+During that call, 64 inserts, 60 updates and 63 deletes started and
+finished. The slowest request scheduled in that window took 8.398 ms
+including queue time. Across the entire trial the peak was 179.182 ms
+during warmup. Both tables contained 10,000,000 rows at the second
+comparison after traffic drained. Both snapshots had zero discrepancies.
+All 2,247 requests succeeded. All 1,683 confirmed writes matched their
+receipts. The seed and its sequence passed both checks. The runner
+removed the trial schema. See `runs/verify_3080ab7b3431/results.json`,
+`traffic.jsonl` and `receipts.csv` locally.
+
+**Deadlock correction.** In `tests/test_backfill.py`, the first run
+failed with a genuine `40P01` after the copier had inserted two rows
+and written key 2. Both sessions held shared locks on a disposable
+probe table and tried to upgrade them. PostgreSQL rejected the copier's
+upgrade immediately. The normal short lock timeout was still in force.
+The test now checks that the transaction is idle at backoff, the two
+copied rows and checkpoint are absent and the app's update to 555
+survived. One retry committed the two rows and key 2. Backfill opts
+into [complete transaction retries](https://www.postgresql.org/docs/16/mvcc-serialization-failure-handling.html)
+for `40P01` in addition to `55P03`. Ten attempts total, with delays
+starting at 200 ms and capped at one second. An unknown commit outcome
+still stops the operation.
+
+All 158 tests passed in 121.94 seconds with both existing autovacuum
+probes enabled. The verification and test schemas were gone afterward.
+
+### Week 3, Step 1 quiz — passed
+
+1. Why not compare only the row counts when both tables have three rows?
+2. What breaks if verification reads the live table, an app update commits, and then verification reads the shadow in a new snapshot?
+3. PostgreSQL reports a deadlock after the checkpoint update. Why must the copier retry the entire batch?
+
+Equal counts can hide stale amounts or a missing row offset by an
+extra one. The join compares actual values at one snapshot, so a commit
+between scans cannot create a false mismatch. A deadlock victim loses
+both the inserts and the checkpoint. Retrying the checkpoint alone
+would skip uncopied rows.

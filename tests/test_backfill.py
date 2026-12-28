@@ -10,7 +10,7 @@ from shadowswap.backfill import backfill, copy_batch
 from shadowswap.db import connect_demo
 from shadowswap.guard import migration_guard
 from shadowswap.shadow import create_shadow
-from shadowswap.state import load_run
+from shadowswap.state import load_run, save_progress
 from shadowswap.triggers import install_triggers
 
 
@@ -136,6 +136,54 @@ def test_multirow_writer_commits_while_batch_backs_off(migration, monkeypatch):
     assert load_run(app, run.schema, run.table).last_key == 5
     assert app.execute("SELECT * FROM orders__shadow ORDER BY id").fetchall() == [
         (1, 111), (2, 222), (5, 50)
+    ]
+
+
+def test_real_deadlock_retries_the_whole_batch_after_rollback(migration, monkeypatch):
+    app, observer, owner, run = migration
+    app.execute("CREATE TABLE upgrade_probe ()")
+    failures, delays = [], []
+
+    def writer():
+        with app.transaction():
+            app.execute("UPDATE orders SET amount = 555 WHERE id = 5")
+            app.execute("LOCK TABLE upgrade_probe IN SHARE MODE")
+            app.execute("LOCK TABLE upgrade_probe IN ACCESS EXCLUSIVE MODE")
+
+    def conflict_after_checkpoint(conn, active, key):
+        nonlocal write
+        save_progress(conn, active, key)
+        if write is not None:
+            return
+        # Both hold SHARE and want exclusive access to the same scratch table.
+        # PostgreSQL detects the second upgrade immediately, even at a short timeout.
+        conn.execute("LOCK TABLE batch_test.upgrade_probe IN SHARE MODE")
+        write = pool.submit(writer)
+        assert wait_for_blocker(observer, app, owner, write)
+        try:
+            conn.execute("LOCK TABLE batch_test.upgrade_probe IN ACCESS EXCLUSIVE MODE")
+        except errors.DeadlockDetected as exc:
+            failures.append(exc.sqlstate)
+            raise
+
+    def check_rollback(seconds):
+        delays.append(seconds)
+        assert owner.info.transaction_status == pq.TransactionStatus.IDLE
+        write.result(timeout=5)
+        assert load_run(observer, run.schema, run.table) == run
+        assert observer.execute("SELECT * FROM orders__shadow").fetchall() == [(5, 555)]
+
+    write = None
+    monkeypatch.setattr("shadowswap.backfill.save_progress", conflict_after_checkpoint)
+    monkeypatch.setattr("shadowswap.baseline.sleep", check_rollback)
+    with ThreadPoolExecutor(1) as pool:
+        batch = copy_batch(owner, run, 2)
+    assert failures == ["40P01"]
+    assert delays == [0.2]
+    assert (batch.retries, batch.inserted, batch.last_key) == (1, 2, 2)
+    assert load_run(app, run.schema, run.table).last_key == 2
+    assert app.execute("SELECT * FROM orders__shadow ORDER BY id").fetchall() == [
+        (1, 10), (2, 20), (5, 555)
     ]
 
 

@@ -25,12 +25,15 @@ BEFORE = AFTER = 10
 SECOND = 1_000_000_000
 
 
-def retry_lock(operation):
-    """Retry only a known failed lock acquisition, after the transaction rolls back."""
+def retry_lock(operation, *, retry_deadlocks=False):
+    """Retry whole operations after rollback. Only backfill opts into deadlock retries."""
+    retryable = (errors.LockNotAvailable,)
+    if retry_deadlocks:
+        retryable += (errors.DeadlockDetected,)
     for attempt in range(10):
         try:
             return operation()
-        except errors.LockNotAvailable:
+        except retryable:
             if attempt == 9:
                 raise
             sleep(min(0.2 * 2**attempt, 1.0))

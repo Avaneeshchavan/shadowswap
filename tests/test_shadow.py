@@ -48,6 +48,66 @@ def test_creates_empty_shadow_and_widens_only_its_amount(orders_db):
     """).fetchone() == ("PRIMARY KEY (id)",)
 
 
+def test_swap_plan_analyze_collects_stats_on_the_populated_shadow(orders_db):
+    with migration_guard("shadow_test", "orders") as owner:
+        create_shadow(owner, "shadow_test", "orders", "amount")
+    stats = """
+        SELECT attname FROM pg_stats
+        WHERE schemaname = 'shadow_test' AND tablename = 'orders__shadow' ORDER BY attname
+    """
+    with orders_db.transaction(force_rollback=True):
+        orders_db.execute("SET LOCAL lock_timeout = '150ms'")
+        orders_db.execute("INSERT INTO orders__shadow OVERRIDING SYSTEM VALUE SELECT * FROM orders")
+        assert orders_db.execute(stats).fetchall() == []
+        orders_db.execute("ANALYZE orders__shadow")
+        assert orders_db.execute(stats).fetchall() == [("amount",), ("id",)]
+        assert orders_db.execute(
+            "SELECT reltuples FROM pg_class WHERE oid = 'orders__shadow'::regclass"
+        ).fetchone() == (3,)
+
+
+def test_swap_plan_original_names_support_named_upserts(orders_db):
+    # Isolate the naming requirement on disposable objects. Do not switch tables.
+    orders_db.execute("CREATE INDEX orders_by_amount ON orders(amount)")
+    orders_db.execute("ALTER TABLE orders ADD CONSTRAINT positive_amount CHECK (amount > 0)")
+    with migration_guard("shadow_test", "orders") as owner:
+        create_shadow(owner, "shadow_test", "orders", "amount")
+    upsert = """
+        INSERT INTO orders__shadow (id, amount) OVERRIDING SYSTEM VALUE VALUES (1, 777)
+        ON CONFLICT ON CONSTRAINT orders_pkey DO UPDATE SET amount = excluded.amount
+        RETURNING id, amount
+    """
+    with orders_db.transaction(force_rollback=True):
+        orders_db.execute("SET LOCAL lock_timeout = '150ms'")
+        orders_db.execute("INSERT INTO orders__shadow OVERRIDING SYSTEM VALUE SELECT * FROM orders")
+        with pytest.raises(errors.UndefinedObject), orders_db.transaction():
+            orders_db.execute(upsert)
+        pk, index = orders_db.execute("""
+            SELECT (SELECT conname FROM pg_constraint
+                    WHERE conrelid = 'orders__shadow'::regclass AND contype = 'p'),
+                   (SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                    WHERE i.indrelid = 'orders__shadow'::regclass AND NOT i.indisprimary)
+        """).fetchone()
+        orders_db.execute("ALTER TABLE orders RENAME CONSTRAINT orders_pkey TO retired_pkey")
+        orders_db.execute("ALTER INDEX orders_by_amount RENAME TO retired_by_amount")
+        orders_db.execute(sql.SQL(
+            "ALTER TABLE orders__shadow RENAME CONSTRAINT {} TO orders_pkey"
+        ).format(sql.Identifier(pk)))
+        orders_db.execute(sql.SQL(
+            "ALTER INDEX {} RENAME TO orders_by_amount"
+        ).format(sql.Identifier(index)))
+        assert orders_db.execute("""
+            SELECT indexname FROM pg_indexes WHERE schemaname = 'shadow_test'
+            AND tablename = 'orders__shadow' ORDER BY indexname
+        """).fetchall() == [("orders_by_amount",), ("orders_pkey",)]
+        assert orders_db.execute("""
+            SELECT conname FROM pg_constraint WHERE conrelid = 'orders__shadow'::regclass
+            ORDER BY conname
+        """).fetchall() == [("orders_pkey",), ("positive_amount",)]
+        assert orders_db.execute(upsert).fetchone() == (1, 777)
+        assert orders_db.execute("SELECT amount FROM orders WHERE id = 1").fetchone() == (10,)
+
+
 def test_explicit_ids_leave_both_identity_sequences_untouched(orders_db):
     with migration_guard("shadow_test", "orders") as conn:
         create_shadow(conn, "shadow_test", "orders", "amount")

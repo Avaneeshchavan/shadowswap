@@ -81,3 +81,18 @@ def test_lock_retry_backs_off_and_stops_on_other_errors(monkeypatch):
     with pytest.raises(errors.ConnectionFailure):
         retry_lock(unknown_outcome)
     assert not pauses
+
+
+def test_only_opted_in_operations_retry_deadlocks_and_stop_after_ten_attempts(monkeypatch):
+    delays = []
+    monkeypatch.setattr("shadowswap.baseline.sleep", delays.append)
+
+    def deadlock():
+        raise errors.DeadlockDetected()
+
+    with pytest.raises(errors.DeadlockDetected):
+        retry_lock(deadlock)
+    assert not delays
+    with pytest.raises(errors.DeadlockDetected):
+        retry_lock(deadlock, retry_deadlocks=True)
+    assert delays == [0.2, 0.4, 0.8] + [1.0] * 6

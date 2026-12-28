@@ -1,10 +1,42 @@
 # ShadowSwap progress
 
-## Week 2 handoff
+## Week 3 handoff
 
-**Week 2, Steps 1–8 and the follow-up passed.** The swap is a plan only.
-Next is live verification at a consistent snapshot. The swap's
-autovacuum timeout experiment remains open.
+**Week 3, Step 1 — verification passed.** The quiz covered equal counts
+with different data, false mismatches across snapshots and whole-batch
+rollback. All 48 focused regression tests passed in 4.38 seconds.
+Next is the swap transaction and ID handoff. Use disposable tables only
+until all four swap lessons pass, with a quiz after each part.
+
+- `shadowswap.verify.verify(owner, run)` checks one snapshot of both
+  tables while mirroring stays active. It raises `VerificationError`
+  with counts and the smallest bad key. Run
+  `python3.13 -m shadowswap.verify SCHEMA TABLE RUN_ID` on a retained
+  migration after the copier releases the guard. A pass describes only
+  that snapshot. No checkpoint or migration phase changes.
+- Caught a wrong value on 2, missing 5 and extra 99 separately and
+  together. With all three planted, both tables still had three rows.
+  Tests also cover NULLs, generated values, a widened quoted key,
+  uncommitted changes, lock retry and replaced or disabled objects.
+- A fresh 10M trial verified 10,000,001 rows per side in 2.468 s.
+  During that call 187 writes started and completed. The second check
+  after traffic drained matched all 10,000,000 remaining rows. All
+  1,683 writes matched receipts. No errors or mismatches. Local evidence
+  is in `runs/verify_3080ab7b3431/`. The trial schema was removed.
+- Backfill alone now retries PostgreSQL deadlocks (`40P01`) alongside
+  lock timeouts (`55P03`). A real two-session deadlock after the
+  checkpoint write rolled back the whole batch. The app committed and a
+  single retry succeeded. Both errors share the ten-attempt limit.
+- The plan in `docs/INTERVIEW.md` now includes pre-swap ANALYZE and
+  preserving original constraint and index names. The two isolated
+  tests in `tests/test_shadow.py` exercise PostgreSQL behavior. The
+  future swap still needs end-to-end tests for both, a real autovacuum
+  timeout comparison, sequence handoff, waiting writers and crashes.
+- All 158 tests passed in 121.94 seconds with both existing autovacuum
+  probes enabled. The scratch schemas were gone afterward. Neither demo
+  table had any user triggers.
+
+## Week 2 handoff
 
 ### Step 8 follow-up — lock choice and control measurements
 

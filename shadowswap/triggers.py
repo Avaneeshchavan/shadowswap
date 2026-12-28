@@ -29,7 +29,7 @@ def _objects(conn, source, function):
     """, (source.as_string(conn), function.as_string(conn) + "()")))
 
 
-def guarded_change(conn, source, mode, change):
+def guarded_change(conn, source, mode, change, *, retry_deadlocks=False):
     if not conn.autocommit or conn.info.transaction_status != pq.TransactionStatus.IDLE:
         raise ValueError("Start a guarded change outside any existing transaction")
 
@@ -48,7 +48,7 @@ def guarded_change(conn, source, mode, change):
             require_guard(conn, source.as_string(conn))
             return change()
 
-    return retry_lock(attempt)
+    return retry_lock(attempt, retry_deadlocks=retry_deadlocks)
 
 
 def mirror_columns(conn, source, shadow, column, key, *, require_empty):

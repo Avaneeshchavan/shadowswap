@@ -29,7 +29,8 @@ GitHub publication is approved. Ask before other external publication.
 - Use short lock_timeout settings and safe retries for every migration step
   locking the live table. Keep backfill lock_timeout below deadlock_timeout.
   Force a conflict with a multi-row app transaction and test batch rollback
-  and retry. Never cancel the app to force a swap.
+  and retry. Retry the entire backfill batch after a lock timeout (55P03)
+  or a detected deadlock (40P01). Never cancel the app to force a swap.
 - Create a shadow table, mirror writes with triggers, then copy in small
   primary-key batches. Lock source rows during each batch. Ignore conflicts
   only on the primary key. Test concurrent deletes and newer values. Save
@@ -38,6 +39,9 @@ GitHub publication is approved. Ask before other external publication.
   short atomic swap. Test waiting writes, long blockers, kill and resume at
   each stage, and safe abort before swap. Never undo a committed swap by
   blindly switching back.
+- Before the swap, ANALYZE the populated shadow. Preserve original index
+  and constraint names at cutover. Test planner statistics and a named
+  ON CONFLICT ON CONSTRAINT upsert.
 - Support serial and identity keys through swap. After a regular column,
   make widening an integer ID to bigint the main demo. Test sequence
   ownership, next values and crossing the old integer limit.

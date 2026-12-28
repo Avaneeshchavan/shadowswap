@@ -67,7 +67,7 @@ def copy_batch(conn, run: Run, batch_size: int, *, through_key: int | None = Non
             save_progress(conn, run, last)
         return Batch(last if scanned else run.last_key, upper, scanned, inserted, attempts - 1)
 
-    return guarded_change(conn, source, sql.SQL("ROW SHARE"), attempt)
+    return guarded_change(conn, source, sql.SQL("ROW SHARE"), attempt, retry_deadlocks=True)
 
 
 def backfill(conn, run: Run, batch_size: int = 5000) -> Iterator[Batch]:

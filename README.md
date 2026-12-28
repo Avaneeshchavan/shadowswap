@@ -5,9 +5,9 @@ bigint while an application keeps reading and writing. The goal is to compare
 a plain `ALTER TABLE` with a copy kept in sync by triggers, followed by a
 short table swap.
 
-**In progress.** The local demo can mirror writes and backfill the shadow
-in batches. The final table swap is still ahead. Use a disposable local
-database.
+**In progress.** The local demo can mirror writes, backfill the shadow
+in batches and verify every row while the app runs. The final table swap
+is still ahead. Use a disposable local database.
 
 ## v1 limits
 
@@ -115,6 +115,23 @@ The runner checks all final rows against the seed and the receipts before
 removing its own trial tables. A failed check retains that trial for
 inspection. The original table never receives workload traffic from this
 command.
+
+## Verify a backfilled run
+
+For a retained migration, run `python3 -m shadowswap.recovery status SCHEMA TABLE`
+to find its run ID. Once the copier has finished and released its guard,
+substitute those three values in the command below.
+
+```sh
+python3 -m shadowswap.verify SCHEMA TABLE RUN_ID
+```
+
+The verifier reacquires the migration guard and checks the tables and
+mirror. A single PostgreSQL query compares every column of every row
+at one snapshot. Columns need PostgreSQL equality support. A mismatch
+exits with a failure status and reports missing, extra and different
+row counts plus the first affected key. It leaves the data, triggers
+and checkpoint alone. Rerun verification after any repair or restart.
 
 ## Repeat the backfill trial
 
