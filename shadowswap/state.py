@@ -35,18 +35,31 @@ def _runs(conn, schema):
     return runs
 
 
-def load_run(conn, schema, table, run_id=None) -> Run:
-    """Look up the active run, or a specific run including a finished one."""
-    condition = sql.SQL("phase NOT IN ('aborted', 'swapped')") if run_id is None else sql.SQL("run_id = %s")
-    params = (table,) if run_id is None else (table, run_id)
-    row = conn.execute(sql.SQL("""
+def _read_runs(conn, schema, table, suffix, params):
+    rows = conn.execute(sql.SQL("""
         SELECT run_id, source_oid, target_column, key_column, shadow_name,
                shadow_oid, phase, last_key, trigger_objects
-        FROM {} WHERE source_name = %s AND {}
-    """).format(_runs(conn, schema), condition), params).fetchone()
-    if row is None:
+        FROM {} WHERE source_name = %s {}
+    """).format(_runs(conn, schema), suffix), params)
+    return [Run(schema, table, *row[:-1], tuple(tuple(obj) for obj in row[-1] or ())) for row in rows]
+
+
+def run_history(conn, schema, table) -> list[Run]:
+    """List the active run first, then finished runs, without taking the guard."""
+    order = sql.SQL("ORDER BY phase IN ('aborted', 'swapped'), run_id")
+    return _read_runs(conn, schema, table, order, (table,))
+
+
+def load_run(conn, schema, table, run_id=None) -> Run:
+    """Look up the active run, or a specific run including a finished one."""
+    if run_id is None:
+        active = sql.SQL("AND phase NOT IN ('aborted', 'swapped')")
+        runs = _read_runs(conn, schema, table, active, (table,))
+    else:
+        runs = _read_runs(conn, schema, table, sql.SQL("AND run_id = %s"), (table, run_id))
+    if not runs:
         raise ValueError(f"No matching migration for {schema}.{table}")
-    return Run(schema, table, *row[:-1], tuple(tuple(obj) for obj in row[-1] or ()))
+    return runs[0]
 
 
 def verify_tables(conn, run):

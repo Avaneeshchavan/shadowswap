@@ -51,6 +51,9 @@ def create_shadow(conn: psycopg.Connection, schema: str, table: str, column: str
             conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS SHARE MODE").format(source))
             require_guard(conn, source.as_string(conn))
             key = preflight(conn, schema, table, column)
+            retired = sql.Identifier(schema, table + "__old").as_string(conn)
+            if conn.execute("SELECT to_regclass(%s)", (retired,)).fetchone()[0] is not None:
+                raise ValueError(f"Retired table name {retired} is already in use")
             conn.execute(sql.SQL("CREATE TABLE {} (LIKE {} INCLUDING ALL)").format(shadow, source))
             _detach_serial_default(conn, source, shadow, key)
             conn.execute(sql.SQL("ALTER TABLE {} ALTER COLUMN {} TYPE bigint").format(

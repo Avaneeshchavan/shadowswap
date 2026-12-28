@@ -193,9 +193,9 @@ def test_ambiguous_indexes_roll_back_the_sequence_change(orders):
     assert insert(app) == 1
 
 
-def test_swap_scope_is_checked_before_sql():
-    with pytest.raises(ValueError, match="disposable"):
-        swap.swap(None, SimpleNamespace(schema="outside_swap_test"))
+def test_swap_requires_mirroring_before_sql():
+    with pytest.raises(ValueError, match="active mirroring"):
+        swap.swap(None, SimpleNamespace(phase="shadow_ready"))
 
 
 def test_refuse_a_second_identity_instead_of_resetting_it(orders):

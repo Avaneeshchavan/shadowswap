@@ -2,7 +2,35 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 2, swap Part 4 — passed.** The follow-up explained why
+**Week 3, Step 3, unified migration CLI — passed.** The quiz covered
+atomic checkpoints, independent mirror triggers and why resume verifies
+the rows again before cutover.
+
+- `python3.13 -m shadowswap run SCHEMA TABLE COLUMN [--batch-size N]`
+  runs through cutover. The four swap lessons passed, so the entry point
+  now accepts named local schemas. Only disposable tables were tested.
+  The CLI reports a UUID and committed checkpoints. An occupied retired
+  name stops setup before shadow creation.
+- `status SCHEMA TABLE [RUN_ID]` can read progress while copying.
+  `resume SCHEMA TABLE RUN_ID` continues through verification and swap or
+  confirms an already committed swap. `abort SCHEMA TABLE RUN_ID` refuses
+  committed swaps. Stop the original worker before either recovery command.
+- A separate CLI walkthrough widened five IDs with checkpoints 2, 4 and
+  5. A new insert got bigint ID 6. Two interrupted runs preserved an
+  update to 777 through resume and abort respectively. A damaged shadow
+  stopped resume despite a complete checkpoint.
+- All six CLI tests passed in 6.50 s. The default suite passed 239 tests
+  in 36.17 s with four opt-in autovacuum probes skipped. Confirmed the
+  CLI and swap scratch schemas were gone.
+- Next, throttle from batch or database signals and compare app p99
+  and elapsed time over three runs per setting. Stop for another quiz.
+  Then run three fresh 10M-row
+  disposable copies widening amount at the baseline's 100 requests/s
+  with four workers. Report longest stall, errors, mismatches and total
+  time for each.
+
+**Week 3, Step 2, swap Part 4 — passed and pushed to main at 8d7f6c9.**
+The follow-up explained why
 the newer reader's snapshot kept the older transaction's XID as its
 lower bound. All four swap lessons have passed.
 
@@ -22,13 +50,6 @@ lower bound. All four swap lessons have passed.
 - All four lock experiments passed in 69.37 s. The default suite passed
   233 tests in 31.11 s, skipping four opt-in vacuum cases. Confirmed
   `swap_test` gone. The two older trigger vacuum probes were not rerun.
-- Next, teach three separate
-  lessons with a quiz after each. First, one migration CLI with run,
-  status, resume and abort. Second, latency-based throttling with p99
-  measured both ways. Third, three fresh disposable 10M-row migrations
-  widening amount at the baseline's 100 requests/s with four workers.
-  Report longest stall, errors, mismatches and total time for each.
-  The swap entry point is still restricted to `swap_test`.
 
 **Week 3, Step 2, swap Part 3 — passed and pushed to main at f1e6404.**
 The quiz covered write OIDs,

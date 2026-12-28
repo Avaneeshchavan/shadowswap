@@ -1203,3 +1203,47 @@ ran. A row's `xmin` identifies the transaction that created that version.
 The reader's snapshot kept its original lower bound because 98113 was
 still in progress when the snapshot was taken. The reader's later start
 time alone cannot establish what the snapshot can see.
+
+## Week 3, Step 3 — one migration CLI
+
+**Decision.** `shadowswap/__main__.py` runs the migration on one guarded
+connection. Separate commands per stage would release the advisory lock
+between processes. Each batch still commits independently. `migrate()`
+loads the saved run again after backfill so `swap()` sees the committed
+checkpoint. The final scan checks the actual data. A checkpoint alone
+cannot prove equality. Status reads metadata on a separate connection.
+The two recovery actions require an explicit run ID.
+
+**Walkthrough.** The first subprocess test failed because the package
+had no entry point. In a fresh five-row walkthrough the CLI estimated
+49,152 extra bytes. Two-row batches advanced to keys 2, 4 and 5. Status
+reported the same UUID and phase swapped. The next insert got bigint ID 6.
+
+**Recovery.** The first interruption tests missed their stopping point
+and exhausted lock retries. The tests now wait for PostgreSQL to report
+the copier blocked behind the app's row lock on 3. Status saw key 2,
+and a competing abort was refused. After killing only the CLI worker,
+an app update to 777 mirrored. In separate runs, resume copied three
+remaining rows and promoted the copy, while abort removed the shadow.
+Both preserved 777. A completed swap could be confirmed and could not
+be aborted.
+
+**Failure handling.** A preexisting orders__old originally caused a late
+failure with a mirror left running. Shadow creation now checks the name
+up front. In another run an old snapshot blocked cutover. With the last
+key already at 5, resume caught a corrupted amount on 2. A new mirrored
+app update repaired that row and the next resume succeeded.
+
+Six CLI tests passed in 6.50 seconds. The default suite passed 239 tests
+in 36.17 seconds and skipped four optional vacuum tests.
+
+### Unified CLI quiz — passed
+
+1. The CLI dies after key 2 commits. How does resume pick up at row 3 and preserve an app update to row 2?
+2. Why not hold one database transaction open for the entire migration?
+3. What breaks if resume treats last_key = 5 as proof that all five rows match?
+
+Key 2 committed with the copied rows. PostgreSQL kept mirroring updates
+while the CLI was down. The next batch starts above 2. One transaction
+would retain locks and lose all progress on rollback. A checkpoint says
+where scanning stopped. A fresh comparison catches missing or stale rows.

@@ -1,4 +1,4 @@
-"""Experimental cutover for disposable swap tests only."""
+"""Atomic cutover of a verified, guarded local migration."""
 
 from psycopg import sql
 
@@ -174,8 +174,6 @@ def _check_snapshots(conn, fence):
 
 def swap(conn, run: Run):
     """Analyze and verify while mirroring, then commit the handoff as one change."""
-    if run.schema != "swap_test":
-        raise ValueError("Swap is limited to disposable tables in swap_test")
     if run.phase != "mirroring":
         raise ValueError("Swap requires active mirroring")
     source = sql.Identifier(run.schema, run.table)

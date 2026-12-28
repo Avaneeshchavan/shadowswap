@@ -5,10 +5,9 @@ bigint while an application keeps reading and writing. The goal is to compare
 a plain `ALTER TABLE` with a copy kept in sync by triggers, followed by a
 short table swap.
 
-**In progress.** The local demo can mirror writes, backfill the shadow
-in batches and verify every row while the app runs. The experimental
-swap is restricted to disposable tables in the `swap_test` schema.
-It has no CLI. It repeats dependency checks on both locked tables and
+**In progress.** The local CLI can mirror writes, backfill the shadow,
+verify every row and swap the tables. Use disposable local tables.
+The swap repeats dependency checks on both locked tables and
 refuses different owners. It uses the smaller of 150 ms and half the
 session's `deadlock_timeout` per lock acquisition, with up to ten attempts.
 
@@ -81,6 +80,50 @@ python3 -m shadowswap.seed --benchmark --rows 10000000
 This creates `benchmark.orders` and keeps `public.orders` intact.
 The database listens on `127.0.0.1:55432`. Keep the password file with the
 local volume. Use `docker compose stop` to stop the demo without deleting it.
+
+## Run a migration
+
+From the project root, use `python3 -m shadowswap --help`. The CLI connects
+to this project's local Compose database. For example, given a fresh
+disposable table named `scratch.orders` with an integer primary key `id`,
+these commands widen the key and show the saved result.
+
+```sh
+python3 -m shadowswap run scratch orders id --batch-size 5000
+python3 -m shadowswap status scratch orders
+```
+
+Use `amount` in place of `id` to widen an ordinary integer column on a
+fresh copy. The batch size defaults to 5,000. The command checks space
+and dependencies, creates the shadow, installs the mirror, copies in
+committed batches, analyzes, verifies and swaps. A successful swap leaves
+the original at `orders__old` with writes blocked. Keep it for recovery.
+Use fresh migration metadata that supports the `swapped` phase.
+
+### Inspect or recover an interrupted run
+
+The CLI prints the run ID after shadow creation. `status` works during
+copying and lists active and finished runs for the table. The checkpoint
+`last_key` is the last scanned primary key. It can have gaps.
+
+Substitute the UUID from `status` for `RUN_ID`. Choose one recovery action
+after the previous migration process has stopped.
+
+```sh
+python3 -m shadowswap status scratch orders RUN_ID
+python3 -m shadowswap resume scratch orders RUN_ID
+python3 -m shadowswap abort scratch orders RUN_ID
+```
+
+- `resume` finishes setup if needed, continues copying from the checkpoint,
+  verifies the data again and swaps. If the swap already committed, it
+  checks both table identities and leaves the live table in place.
+- `abort` removes the saved migration's pre-swap objects and keeps the
+  original table and its writes. It refuses a committed swap.
+
+After a lost reply, check the saved run before starting another migration.
+The older `shadowswap.recovery resume` command validates a mirror or
+finishes installing it. Use `shadowswap resume` to finish the migration.
 
 ## Watch live traffic
 
@@ -156,7 +199,7 @@ command.
 
 ## Verify a backfilled run
 
-For a retained migration, run `python3 -m shadowswap.recovery status SCHEMA TABLE`
+For a retained migration, run `python3 -m shadowswap status SCHEMA TABLE`
 to find its run ID. Once the copier has finished and released its guard,
 substitute those three values in the command below.
 
@@ -170,11 +213,6 @@ at one snapshot. Columns need PostgreSQL equality support. A mismatch
 exits with a failure status and reports missing, extra and different
 row counts plus the first affected key. It leaves the data, triggers
 and checkpoint alone. Rerun verification after any repair or restart.
-
-After a lost swap reply, `python3 -m shadowswap.recovery resume SCHEMA TABLE RUN_ID`
-checks the saved run under a fresh guard. A `swapped` result confirms
-both the promoted and retired table identities. Keep both tables for
-this check. A `mirroring` result means the original is still live.
 
 ## Repeat the backfill trial
 
