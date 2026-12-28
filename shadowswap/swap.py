@@ -150,6 +150,28 @@ def _rename_table(conn, table, name):
     conn.execute(sql.SQL("ALTER TABLE {} RENAME TO {}").format(table, sql.Identifier(name)))
 
 
+class SnapshotConflict(ValueError):
+    """A client might not see every backfilled row."""
+
+
+def _check_snapshots(conn, fence):
+    # xmin is a conservative lower bound, not the time a snapshot was taken.
+    # Compare XID ages so a wraparound doesn't invert the ordering.
+    if not conn.execute("SELECT pg_has_role('pg_read_all_stats', 'USAGE')").fetchone()[0]:
+        raise ValueError("Checking old snapshots requires pg_read_all_stats visibility")
+    conn.execute("SELECT pg_stat_clear_snapshot()")
+    rows = conn.execute("""
+        SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND backend_type = 'client backend'
+          AND (state = 'disabled' OR age(backend_xmin) >= age(%s::xid))
+        ORDER BY pid
+    """, (fence,)).fetchall()
+    if rows:
+        pids = ", ".join(str(pid) for pid, in rows)
+        raise SnapshotConflict(f"Possible pre-copy snapshot in PID(s) {pids}. Retry after it ends.")
+
+
 def swap(conn, run: Run):
     """Analyze and verify while mirroring, then commit the handoff as one change."""
     if run.schema != "swap_test":
@@ -163,9 +185,12 @@ def swap(conn, run: Run):
         conn.execute(sql.SQL("LOCK TABLE ONLY {} IN SHARE UPDATE EXCLUSIVE MODE").format(shadow))
         verify_tables(conn, run)
         conn.execute(sql.SQL("ANALYZE {}").format(shadow))
+        # This transaction commits after copying and before verification.
+        return conn.execute("SELECT pg_current_xact_id()::xid").fetchone()[0]
 
     def cutover():
         conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(shadow))
+        _check_snapshots(conn, fence)
         _check_cutover(conn, run, source, shadow)
         (guarded,) = conn.execute(
             "SELECT pg_try_advisory_xact_lock(%s, %s::oid::integer)",
@@ -180,6 +205,6 @@ def swap(conn, run: Run):
         _rename_table(conn, shadow, run.table)
         change_phase(conn, run, "swapped")
 
-    guarded_change(conn, source, sql.SQL("ACCESS SHARE"), analyze)
+    fence = guarded_change(conn, source, sql.SQL("ACCESS SHARE"), analyze)
     verify(conn, run)
     guarded_change(conn, source, sql.SQL("ACCESS EXCLUSIVE"), cutover)

@@ -11,6 +11,8 @@ from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from shadowswap.load import request_errors
+
 
 def latency(values):
     """Nearest rank: p95 covers at least 95 percent of the samples."""
@@ -82,7 +84,7 @@ class Monitor:
                 series.append(dict(second=second, count=len(group),
                                    **latency(e["latency_ms"] for e in group)))
             last = self.buckets[last_second][-1]
-            failures = [e for e in events if e["status"] in ("error", "unknown")]
+            failures = [e | err for e in events for err in request_errors(e)]
             return {
                 "run": self.path.stem,
                 "schema": last.get("schema", "public"),

@@ -70,3 +70,12 @@ def test_baseline_uses_actual_finish_without_adding_wait_twice(tmp_path):
     data = Monitor(tmp_path).snapshot(30, now=104)
     assert data["last"] == 103
     assert data["peak"] == 4010
+
+
+def test_recovered_write_counts_once_and_retains_the_original_error(tmp_path):
+    event = json.loads(record(103, 4, "update"))
+    event.update(retry_error=dict(status="error", sqlstate="0A000", error="cached plan"))
+    (tmp_path / "run.jsonl").write_text(json.dumps(event) + "\n")
+    view = Monitor(tmp_path).snapshot(30, now=103)
+    assert view["total"] == view["confirmed"] == view["errors"] == 1
+    assert view["failures"][0]["sqlstate"] == "0A000"

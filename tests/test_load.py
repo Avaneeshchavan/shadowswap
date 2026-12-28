@@ -197,12 +197,15 @@ def test_type_change_by_another_session_records_prepared_query_errors():
                 run_load([app], "warm", 32, StringIO())
                 admin.execute("ALTER TABLE orders ALTER COLUMN amount TYPE bigint")
                 output = StringIO()
-                run_load([app], "changed", 4, output)
+                errors, missing = run_load([app], "changed", 4, output)
 
             events = [json.loads(line) for line in output.getvalue().splitlines()]
-            failures = [event for event in events if event["status"] == "error"]
-            assert {"read", "update"} <= {event["action"] for event in failures}
-            assert all(event["sqlstate"] == "0A000" for event in failures)
+            assert all(event["status"] == "ok" for event in events), events
+            retried = [event for event in events if "retry_error" in event]
+            assert {"read", "update"} <= {event["action"] for event in retried}
+            assert all(event["retry_error"]["sqlstate"] == "0A000" for event in retried)
+            assert (errors, missing) == (len(retried), 0)
+            assert admin.execute("SELECT * FROM orders").fetchall() == [(1, 19)]
             receipts = admin.execute(
                 "SELECT op FROM load_writes WHERE run_id = 'changed' ORDER BY op"
             ).fetchall()
@@ -213,3 +216,46 @@ def test_type_change_by_another_session_records_prepared_query_errors():
         finally:
             admin.execute("DROP TABLE IF EXISTS load_plan_test.load_writes, load_plan_test.orders")
             admin.execute("DROP SCHEMA load_plan_test")
+
+
+def test_unrelated_0a000_from_a_trigger_is_never_retried(load_db):
+    load_db.execute("""
+        CREATE FUNCTION pg_temp.reject_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'cached plan must not change result type' USING ERRCODE = '0A000';
+        END $$;
+        CREATE TRIGGER reject_write BEFORE UPDATE ON orders
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_write()
+    """)
+    load_db.commit()
+    output = StringIO()
+    assert run_load([load_db], "trigger", 2, output) == (1, 0)
+    failed = json.loads(output.getvalue().splitlines()[1])
+    assert failed["sqlstate"] == "0A000" and "retry_error" not in failed
+    assert load_db.execute("SELECT count(*) FROM load_writes").fetchone() == (0,)
+
+
+def test_only_one_retry_preserves_insert_input_and_reports_both_errors(load_db, monkeypatch):
+    import psycopg
+    from shadowswap.load import request, request_errors
+
+    class StalePlan(psycopg.errors.FeatureNotSupported):
+        class diag:
+            source_function = "RevalidateCachedQuery"
+            message_primary = "cached plan must not change result type"
+
+    attempts = []
+
+    def stale(conn, run_id, op, action, value, *, prepare):
+        attempts.append((run_id, op, action, value, prepare))
+        raise StalePlan("cached plan must not change result type")
+
+    monkeypatch.setattr("shadowswap.load.write_order", stale)
+    load_db.autocommit = True
+    event = request(load_db, "one", 7, "insert", None)
+    assert attempts == [("one", 7, "insert", attempts[0][3], flag) for flag in (None, False)]
+    assert [e["sqlstate"] for e in request_errors(event)] == ["0A000", "0A000"]
+    assert event["status"] == "error"
+    with load_db.transaction():
+        nested = request(load_db, "two", 8, "update", 1)
+        assert nested["status"] == "error" and "retry_error" not in nested

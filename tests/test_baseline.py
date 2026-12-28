@@ -45,6 +45,18 @@ def test_gap_uses_completion_order_and_counts_errors_as_responses(tmp_path):
     assert row["errors"] == "1"
 
 
+def test_retried_request_retains_first_error_in_summary():
+    events = [
+        dict(scheduled_ns=1, queued_ns=1, finished_ns=2, latency_ms=1, status="ok",
+             retry_error=dict(status="error", sqlstate="0A000")),
+        dict(scheduled_ns=3, queued_ns=3, finished_ns=4, latency_ms=1, status="error",
+             sqlstate="23505", retry_error=dict(status="error", sqlstate="0A000")),
+    ]
+    result = summarize(events, 1, 4)
+    assert result["requests"] == 2
+    assert result["errors"] == {"0A000": 2, "23505": 1}
+
+
 def test_trial_copy_owns_a_fresh_sequence_and_preserves_source():
     with connect_demo() as conn, conn.transaction(force_rollback=True):
         conn.execute("CREATE SCHEMA baseline_seed_test")

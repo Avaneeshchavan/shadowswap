@@ -15,7 +15,7 @@ from uuid import uuid4
 from psycopg import errors, sql
 
 from shadowswap.db import connect_demo
-from shadowswap.load import OrderClient, prepare_receipts
+from shadowswap.load import OrderClient, prepare_receipts, request_errors
 
 
 ROWS = 10_000_000
@@ -81,6 +81,9 @@ def summarize(events, start, end, *, operation="alter"):
 
     completed = sorted(e["finished_ns"] for e in events)
     left, right = max(pairwise(completed), key=lambda gap: gap[1] - gap[0])
+    failures = Counter(err.get("sqlstate") or err["status"]
+                       for event in events for err in request_errors(event))
+    failures.update("missing" for event in events if event["status"] == "missing")
     return {
         f"{operation}_start_ns": start,
         f"{operation}_end_ns": end,
@@ -93,7 +96,7 @@ def summarize(events, start, end, *, operation="alter"):
         "scheduled": Counter(phase(e["scheduled_ns"]) for e in events),
         "queued": Counter(phase(e["queued_ns"]) for e in events),
         "completed": Counter(phase(t) for t in completed),
-        "errors": Counter(e.get("sqlstate") or e["status"] for e in events if e["status"] != "ok"),
+        "errors": failures,
     }
 
 

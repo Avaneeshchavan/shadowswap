@@ -41,10 +41,9 @@ def prepare_receipts(conn):
         conn.execute("ALTER TABLE load_writes ADD COLUMN action text NOT NULL DEFAULT 'update'")
 
 
-def write_order(conn, run_id, op, action, order_id):
-    value = random.randint(1, 10_000) if action == "insert" else order_id
+def write_order(conn, run_id, op, action, value, *, prepare=None):
     with conn.transaction():
-        row = conn.execute(WRITES[action], (value,)).fetchone()
+        row = conn.execute(WRITES[action], (value,), prepare=prepare).fetchone()
         if row is not None:
             conn.execute(
                 """INSERT INTO load_writes (run_id, op, action, order_id, amount)
@@ -57,25 +56,46 @@ def write_order(conn, run_id, op, action, order_id):
 def request(conn, run_id, op, action, order_id):
     event = dict(op=op, action=action, order_id=order_id, started_at=time.time())
     start = time.perf_counter()
-    try:
-        if action == "read":
-            row = conn.execute(
-                "SELECT id, amount FROM orders WHERE id = %s", (order_id,)
-            ).fetchone()
-        else:
-            row = write_order(conn, run_id, op, action, order_id)
+    value = random.randint(1, 10_000) if action == "insert" else order_id
+    standalone = conn.autocommit and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    for attempt in range(2):
+        # Only the second execution bypasses the stale prepared statement.
+        prepare = None if attempt == 0 else False
+        try:
+            if action == "read":
+                row = conn.execute(
+                    "SELECT id, amount FROM orders WHERE id = %s", (value,), prepare=prepare
+                ).fetchone()
+            else:
+                row = write_order(conn, run_id, op, action, value, prepare=prepare)
+        except psycopg.Error as exc:
+            status = "unknown" if conn.closed and action != "read" else "error"
+            error = dict(status=status, sqlstate=exc.sqlstate, error=str(exc).partition("\n")[0])
+            if (attempt == 0 and standalone and not conn.closed
+                    and exc.sqlstate == "0A000" and exc.diag.source_function == "RevalidateCachedQuery"
+                    and exc.diag.message_primary == "cached plan must not change result type"
+                    and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE):
+                event["retry_error"] = error
+                continue
+            event.update(error)
+            break
         if row is None:
             event.update(status="missing")
         else:
             event.update(status="ok", order_id=row[0], amount=row[1])
             if action != "read":
                 event["table_oid"] = row[2]
-    except psycopg.Error as exc:
-        # A lost connection during commit leaves the outcome unknown.
-        status = "unknown" if conn.closed and action != "read" else "error"
-        event.update(status=status, sqlstate=exc.sqlstate, error=str(exc).partition("\n")[0])
+        break
     event["latency_ms"] = (time.perf_counter() - start) * 1000
     return event
+
+
+def request_errors(event):
+    """Keep the first failure even when the logical request eventually succeeds."""
+    if "retry_error" in event:
+        yield event["retry_error"]
+    if event["status"] in ("error", "unknown"):
+        yield event
 
 
 class OrderClient:
@@ -135,7 +155,7 @@ def run_load(
             if stop.is_set() or (operations is not None and op > operations):
                 break
             event = client.send(op)
-            errors += event["status"] in ("error", "unknown")
+            errors += sum(1 for _ in request_errors(event))
             missing += event["status"] == "missing"
             event.update(worker=number, workers=workers, schema=schema)
             with log_lock:

@@ -250,11 +250,10 @@ def test_queued_writes_and_crash_recovery(app, stage, column, tmp_path):
 
         check_writes(app, run, events, queued_at, committed, tmp_path)
         queued = events[queued_at:]
-        assert [e["status"] for e in queued[:3]] == ["ok"] * 3, queued
-        if committed:
-            assert [e.get("sqlstate") for e in queued[3:]] == ["0A000"] * 3, queued
-        else:
-            assert all(e["status"] == "ok" for e in queued), queued
+        assert all(e["status"] == "ok" for e in queued), queued
+        retried = [e for e in queued if "retry_error" in e]
+        assert retried == (queued[3:] if committed else [])
+        assert all(e["retry_error"]["sqlstate"] == "0A000" for e in retried)
 
         current = recover(run)
         if committed:
@@ -286,16 +285,57 @@ def test_writer_already_holding_source_lock_commits_before_cutover(app, tmp_path
     check_writes(app, run, [event], 1, True, tmp_path)
 
 
-def test_repeatable_read_snapshot_predating_backfill(app, tmp_path):
+def test_rewriting_alter_is_invisible_to_a_preexisting_snapshot(app):
+    with connect_demo() as old, old.transaction():
+        old.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        old.execute("SELECT count(*) FROM swap_test.load_writes")
+        with app.transaction():
+            app.execute("SET LOCAL lock_timeout = '150ms'")
+            app.execute("ALTER TABLE orders ALTER COLUMN amount TYPE bigint")
+        assert old.execute("SELECT count(*) FROM swap_test.orders").fetchone() == (0,)
+        assert app.execute("SELECT count(*) FROM orders").fetchone() == (5,)
+
+
+@pytest.mark.parametrize("isolation", ["REPEATABLE READ", "SERIALIZABLE"])
+def test_refuse_snapshot_predating_backfill(app, isolation):
     with connect_demo() as old:
         old.autocommit = True
         old.execute("SET search_path TO swap_test")
         with old.transaction():
-            old.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            old.execute(sql.SQL("SET TRANSACTION ISOLATION LEVEL ") + sql.SQL(isolation))
             old.execute("SELECT count(*) FROM load_writes")
             run = setup_run()
             with migration_guard(run.schema, run.table) as owner:
-                swap(owner, run)
+                with pytest.raises(ValueError, match=f"snapshot.*{old.info.backend_pid}"):
+                    swap(owner, run)
+            assert old.execute("SELECT count(*) FROM orders").fetchone() == (5,)
             event = request(old, "traffic", 0, "update", 5)
-    check_writes(app, run, [event], 0, True, tmp_path)
-    assert event["status"] == "missing", event
+            assert (event["status"], event["sqlstate"]) == ("error", "40001")
+        assert app.execute("SELECT count(*) FROM load_writes").fetchone() == (0,)
+        event = request(old, "traffic", 1, "update", 5)
+        assert event["status"] == "ok" and event["table_oid"] == run.source_oid, event
+        assert app.execute("SELECT amount FROM orders__shadow WHERE id = 5").fetchone() == (51,)
+    with migration_guard(run.schema, run.table) as owner:
+        swap(owner, run)
+    assert app.execute("SELECT tableoid, amount FROM orders WHERE id = 5").fetchone() == (
+        run.shadow_oid, 51,
+    )
+
+
+def test_snapshot_taken_after_verification_can_see_copied_rows(app, monkeypatch):
+    from shadowswap import swap as module
+
+    run = setup_run()
+    verify = module.verify
+    with connect_demo() as reader, reader.transaction():
+        reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+        def take_snapshot(conn, current):
+            report = verify(conn, current)
+            reader.execute("SELECT count(*) FROM swap_test.load_writes")
+            return report
+
+        monkeypatch.setattr(module, "verify", take_snapshot)
+        with migration_guard(run.schema, run.table) as owner:
+            swap(owner, run)
+        assert reader.execute("SELECT count(*) FROM swap_test.orders").fetchone() == (5,)

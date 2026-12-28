@@ -9,12 +9,32 @@ short table swap.
 in batches and verify every row while the app runs. The experimental
 swap is restricted to disposable tables in the `swap_test` schema.
 It has no CLI. It repeats dependency checks on both locked tables and
-refuses different owners. The final lock timeout experiment is pending.
+refuses different owners. It uses the smaller of 150 ms and half the
+session's `deadlock_timeout` per lock acquisition, with up to ten attempts.
 
-In disposable swap tests, prepared writes returning a widened column
-failed with `0A000` after promotion. A repeatable-read snapshot taken
-before backfill missed an existing row after promotion. Applications must
-account for both errors and zero-row outcomes.
+### Old snapshots
+
+A transaction can take a snapshot before backfill without touching the
+source. It can then miss copied rows after promotion. PostgreSQL documents
+a similar [MVCC caveat for table rewrites](https://www.postgresql.org/docs/16/mvcc-caveats.html).
+ShadowSwap checks other local client sessions in the same database under
+both swap locks. It refuses a possible old snapshot and reports the PID.
+Let the transaction finish and try again. Do not cancel the application.
+
+This requires statistics visibility and assumes the local primary with
+ordinary client connections. The [backend_xmin horizon](https://www.postgresql.org/docs/16/monitoring-stats.html)
+can be older than the snapshot, so unrelated or newer clients may block
+promotion too. The check cannot certify visibility on replicas or in
+background workers. Even before promotion, an old transaction updating
+through the mirror can get a serialization error. It must handle that
+failure at the transaction boundary.
+
+### Disposable lock experiment
+
+Run `SHADOWSWAP_VACUUM_TEST=1 python3 -m pytest -q -s tests/test_swap_timeout.py`
+on the local PostgreSQL 16 setup with a one-second deadlock timeout.
+Allow two vacuum cycles. Only the comparison test uses a 1,500 ms swap
+wait, which can interrupt ordinary autovacuum on its scratch table.
 
 ## v1 limits
 
@@ -92,6 +112,15 @@ Each line records one client outcome. Confirmed writes include the
 physical table's `table_oid`. A crash may leave a receipt without
 a client event. Check receipts before retrying uncertain writes. Files and
 receipts grow throughout a run.
+
+Automatic preparation stays enabled. For a standalone read, insert,
+update or delete that hits PostgreSQL's cached result type change, the
+generator retries once after the connection is idle. It reuses the
+arguments and operation key and bypasses the stale plan for that execution.
+The original error is in `retry_error` and counts in error totals even
+after success. The final `status` describes the logical request. Latency
+includes the retry. Other errors, caller-owned transactions, missing rows
+and uncertain commit outcomes receive no automatic retry.
 
 The dashboard follows the most recently written run. Counts and latency
 summaries cover the selected window. Each chart point groups requests by

@@ -2,7 +2,36 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 2, swap Part 3 — passed.** The quiz covered write OIDs,
+**Week 3, Step 2, swap Part 4 — passed.** The follow-up explained why
+the newer reader's snapshot kept the older transaction's XID as its
+lower bound. All four swap lessons have passed.
+
+- `swap._check_snapshots()` refused old repeatable-read and serializable
+  snapshots under both locks. The existing rows stayed visible. An old
+  transaction could still get 40001 from the mirror. A fresh update and
+  a later swap passed. The xmin test can refuse newer sessions too.
+- `load.request()` retries the specific cached result type error once for
+  standalone reads and writes. Across six crash and swap cases, 36 queued
+  writes and 108 warmup writes matched receipts and table OIDs. Nine
+  recovered errors stayed in the logs in `runs/swap_retry_kFuHPsAJ/`.
+- Keep the smaller of 150 ms and half deadlock_timeout per lock.
+  The short candidate let ordinary autovacuum finish and queued updates
+  took 151–157 ms. At 1,500 ms, PostgreSQL cancelled scratch autovacuum
+  and queued updates took 1,072–1,280 ms. One observation per case in
+  `runs/swap_wait_eD5K4sow/`. No application session was cancelled.
+- All four lock experiments passed in 69.37 s. The default suite passed
+  233 tests in 31.11 s, skipping four opt-in vacuum cases. Confirmed
+  `swap_test` gone. The two older trigger vacuum probes were not rerun.
+- Next, teach three separate
+  lessons with a quiz after each. First, one migration CLI with run,
+  status, resume and abort. Second, latency-based throttling with p99
+  measured both ways. Third, three fresh disposable 10M-row migrations
+  widening amount at the baseline's 100 requests/s with four workers.
+  Report longest stall, errors, mismatches and total time for each.
+  The swap entry point is still restricted to `swap_test`.
+
+**Week 3, Step 2, swap Part 3 — passed and pushed to main at f1e6404.**
+The quiz covered write OIDs,
 unknown commit outcomes and zero-row updates. Use disposable tables only.
 
 - `tests/test_swap_recovery.py` observed six waiting writers per case.
@@ -20,8 +49,6 @@ unknown commit outcomes and zero-row updates. Use disposable tables only.
   It never renames either table. Abort refuses a committed run.
 - The default suite passed 224 tests in 24.99 seconds and skipped the
   two opt-in autovacuum probes. Confirmed `swap_test` gone.
-- Next, investigate old snapshots and prepared retries. Part 4 compares autovacuum and a long app
-  transaction. Show results before choosing a timeout.
 
 **Week 3, Step 2, swap Part 2 — passed and pushed to main at d04b1ef.**
 The quiz covered view OIDs,
@@ -181,7 +208,7 @@ rollback. All 48 focused regression tests passed in 4.38 seconds.
 - Trigger changes use up to ten attempts with rollback and backoff. Each
   lock wait is capped at 150 ms and half the session's `deadlock_timeout`.
   A separate 1,500 ms probe interrupted regular autovacuum on a disposable
-  table. The swap decision below remains open.
+  table. The swap decision is recorded in Week 3, Part 4.
 - To include both real autovacuum tests on the local PostgreSQL 16 demo,
   run `SHADOWSWAP_VACUUM_TEST=1 python3.13 -m pytest -q -rP`. Allow two
   vacuum cycles. The comparison can interrupt vacuum on its scratch table.
@@ -268,14 +295,13 @@ rollback. All 48 focused regression tests passed in 4.38 seconds.
 
 ### Open issues
 
-- At swap time, test how the swap's `lock_timeout` should compare with
-  `deadlock_timeout` when autovacuum holds a conflicting lock. Decide then.
-  The existing shorter timeout rule for backfill stays in place.
+- The snapshot check can stop the swap under sustained traffic. Keep
+  reporting refusals separately from timeouts and failed application writes.
 - Trial 2's blocking process is unknown. Capture blocking PIDs and
   granted locks during future waits. Never cancel application sessions
   or disable maintenance to make a trial pass.
-- Each completed ALTER produced four prepared-query errors. Keep the
-  long-lived clients and test the same behavior at swap time.
+- The original ALTER baseline predates the single retry. Use the same
+  retry behavior on both paths for a new comparison.
 - The online path still needs a comparison under the same fixed-rate load.
 
 ## Week 1, Step 5 — plain ALTER baseline

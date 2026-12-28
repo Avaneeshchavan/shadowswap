@@ -1093,3 +1093,113 @@ with two optional autovacuum probes skipped.
 when a trigger also removed the mirror row. A lost reply may hide a
 committed swap. Reversing it can hide newer confirmed writes. A zero-row
 update changed nothing and cannot justify a receipt.
+
+## Week 3, Step 2 — swap Part 4
+
+### Snapshots older than the copy
+
+PostgreSQL's [MVCC caveats](https://www.postgresql.org/docs/16/mvcc-caveats.html)
+explain why a table rewrite can appear empty to an older snapshot.
+A transaction that already read the target would hold a conflicting
+lock. In the control, the reader initially touched only the receipts.
+After widening amount with plain ALTER, it saw zero orders and a new
+session saw five. A rename has a related risk. A snapshot can see the
+promoted table by name while missing some or all of the rows inserted
+by later batches.
+
+Both old-snapshot tests first failed because the swap went ahead.
+In `shadowswap/swap.py`, the transaction that analyzes the completed
+copy supplies an XID. After locking both tables, check other local
+clients' [backend_xmin](https://www.postgresql.org/docs/16/monitoring-stats.html)
+against that marker using XID ages. Refuse an equally old or older
+horizon, disabled activity tracking or insufficient statistics access.
+Release the locks on refusal. The app can finish on its own.
+
+The repeatable-read and serializable readers still saw all five rows.
+Trying to update ID 5 in each old snapshot raised 40001 through the
+mirror. No receipt committed. In a fresh transaction the update changed
+50 to 51, mirrored and survived promotion. A snapshot taken after
+verification saw all five promoted rows. The horizon is conservative.
+It cannot tell which tables a transaction will use. The test covers
+ordinary clients on the local primary, not replica or background worker
+snapshots. Concurrent monitoring is not a guarantee about every session.
+
+### One prepared-statement retry
+
+The first type-change test failed on a prepared read. The SQLSTATE
+[0A000](https://www.postgresql.org/docs/16/errcodes-appendix.html) covers
+many errors. In `load.request()`, require PostgreSQL's RevalidateCachedQuery
+diagnostic and cached result type message. A different locale or changed
+diagnostic fails closed. Only standalone, idle autocommit sessions qualify.
+The first plan failed before executing the statement and the write
+transaction rolled back. The connection must be open and idle again.
+
+Retry a read with the same ID, an update or delete with the same ID and
+receipt key, or an insert with the same amount and receipt key. Bypass
+preparation only for that execution. Never automatically repeat a lost
+commit, caller-owned transaction, unrelated error or zero-row result.
+A trigger raising the same code and message did not qualify. A simulated
+second failure stopped at two attempts and retained both errors.
+
+The dashboard, CLI and trial report count the initial failure even after
+a successful retry. The JSON event stores it in `retry_error`. Latency
+covers both attempts. In `runs/swap_retry_kFuHPsAJ/`, all 36 queued
+writes succeeded with nine first-attempt errors, three per write action.
+All 144 writes including warmup matched receipts and physical destinations.
+The earlier Part 3 run had 27 queued confirmations out of 36.
+
+### Choosing the swap lock timeout
+
+`tests/test_swap_timeout.py` ran real swaps with one queued update per
+case. We observed the source lock chain with pg_locks and pg_blocking_pids.
+The swap wanted AccessExclusiveLock. The app held RowExclusiveLock for
+another 1.25 seconds after the queue formed. Ordinary autovacuum held
+ShareUpdateExclusiveLock on a 120,000-row table with a deliberately slow
+scan. Only the scratch table's cost settings changed. The writer requested
+RowExclusiveLock. The server's deadlock timeout was 1 second.
+
+| Blocker | Wait setting | Queued update | Both finished | Lock timeouts | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| App | 150 ms | 156.95 ms | 1.98 s | 3 | Writer ran during backoff |
+| App | 1,500 ms | 1,279.51 ms | 1.35 s | 0 | One snapshot refusal, fresh swap succeeded |
+| Autovacuum | 150 ms | 150.86 ms | 4.33 s | 5 | Vacuum completed |
+| Autovacuum | 1,500 ms | 1,072.40 ms | 1.20 s | 0 | Server interrupted vacuum |
+
+Times to finish include preparation, retries and waiting for both jobs.
+The long app trial first failed because the snapshot check refused a
+newer writer. The repeat identified queued PID 42263, whose horizon
+included the older app transaction. After the writer committed on the
+original, the test rechecked the run and started a fresh swap. A snapshot
+refusal does not trigger an automatic retry.
+
+In the long vacuum trial, PostgreSQL logged cancellation of worker 42452
+at block 235 of swap_test.orders. The server granted the swap lock in
+1,003.94 ms. This was [regular autovacuum](https://www.postgresql.org/docs/16/routine-vacuuming.html#AUTOVACUUM).
+Do not extrapolate to anti-wraparound maintenance. All four queued updates
+committed 21 cents with matching receipts. Both app blockers committed 777.
+No application session was cancelled. Raw results are in
+`runs/swap_wait_eD5K4sow/`. These are single local observations.
+
+Keep the existing smaller of 150 ms and half deadlock_timeout. Short
+waits cost extra swap time but released the queue and let maintenance
+finish. Each [lock_timeout](https://www.postgresql.org/docs/16/runtime-config-client.html#GUC-LOCK-TIMEOUT)
+applies to one acquisition. Roll back before backoff and stop after ten
+attempts. The cap does not bound total latency.
+
+### Swap Part 4 quiz — passed
+
+1. Why can a newer writer make the snapshot check refuse the swap?
+2. Why not automatically retry every 0A000 or lost commit reply?
+3. What breaks if we raise the wait to 1,500 ms to finish the swap sooner?
+
+Question 1 follow-up. The queued writer had not acquired its table lock
+when the swap identified its PID. A separate three-session check reproduced
+the refusal without touching any app table. Transaction 98113 was still
+open when the marker transaction 98114 committed. A newer read-only
+transaction then took snapshot `98113:98115:98113`. Even after 98113
+ended, the reader's `backend_xmin` remained 98113. The check refused
+while the reader held that snapshot and passed when it ended. No trigger
+ran. A row's `xmin` identifies the transaction that created that version.
+The reader's snapshot kept its original lower bound because 98113 was
+still in progress when the snapshot was taken. The reader's later start
+time alone cannot establish what the snapshot can see.

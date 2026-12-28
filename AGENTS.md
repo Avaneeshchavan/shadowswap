@@ -55,7 +55,11 @@ GitHub publication is approved. Ask before other external publication.
   both swap locks. Preserve the owner or refuse. Estimate disk needs. Stop on
   known shortage and ask for confirmation when free space is unknown.
 - Leave automatic prepared statements on in the load generator. Record
-  errors and confirmed writes separately. Test client behavior after swap.
+  errors and confirmed writes separately, including recovered errors.
+  Retry the specific cached result type failure once for standalone
+  requests after rollback. Never retry an unknown commit automatically.
+  Test client behavior after swap. Refuse possible old snapshots under
+  both locks. Keep swap waits at most 150 ms and half deadlock_timeout.
 
 ## Roadmap and handoff
 
