@@ -223,16 +223,23 @@ command.
 Use the same untouched seed and run only this workload.
 
 ```sh
-python3 -m shadowswap.end_to_end
+python3 -m shadowswap.end_to_end --column id
 ```
 
-One process alternates plain ALTER and `shadowswap run ... orders amount
+One process alternates plain ALTER and `shadowswap run ... orders id
 --throttle` three times each. Every trial gets its own 10M-row copy,
 independent sequence and `VACUUM ANALYZE` before traffic. Both paths
-widen `amount` from integer to bigint. Four workers share 100 scheduled
+widen `id` from integer to bigint by default. Use `--column amount`
+to repeat the earlier regular-column benchmark. Four workers share 100 scheduled
 requests/s, with ten seconds of traffic on either side of the operation.
 
-See `runs/e2e_<id>/results.json` and the per-trial logs. Operation time
+On identity copies the baseline uses one ALTER TABLE statement with
+`ALTER COLUMN id TYPE bigint, ALTER COLUMN id SET NO MAXVALUE`. The
+copied sequence can otherwise keep its old integer ceiling. After traffic
+the runner checks the owned sequence, next generated ID and inserts
+through 2,147,483,649 on each disposable copy.
+
+See `runs/e2e_<column>_<id>/results.json` and the per-trial logs. Operation time
 includes any ALTER lock retries or the entire CLI invocation through
 swap and exit. Total trial time also includes setup, traffic before and
 after, draining, verification and cleanup. The two checks of the original

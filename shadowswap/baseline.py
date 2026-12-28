@@ -106,11 +106,14 @@ def wait_until(deadline):
         sleep(remaining)
 
 
-def rewrite(admin, schema, origin, attempts):
+def rewrite(admin, schema, origin, attempts, *, column="amount"):
     """Only the ALTER round trip, including its implicit commit, is timed."""
-    statement = sql.SQL("ALTER TABLE {} ALTER COLUMN amount TYPE bigint").format(
-        sql.Identifier(schema, "orders")
+    statement = sql.SQL("ALTER TABLE {} ALTER COLUMN {} TYPE bigint").format(
+        sql.Identifier(schema, "orders"), sql.Identifier(column)
     )
+    if column == "id":
+        # LIKE INCLUDING ALL can retain the copied identity's old integer ceiling.
+        statement += sql.SQL(", ALTER COLUMN id SET NO MAXVALUE")
 
     def attempt():
         start = monotonic_ns()

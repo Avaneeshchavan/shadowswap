@@ -1,11 +1,35 @@
 # ShadowSwap progress
 
+## Week 4 handoff
+
+**Step 1, 10M identity benchmark — passed.** The quiz covered sequence
+wiring and limits, avoiding reuse of deleted IDs, and distinguishing
+timing evidence from causation. Week 3 was committed as 904fbb8.
+
+- `python3.13 -m shadowswap.end_to_end --column id` ran three alternating
+  pairs on fresh 10M copies. ID is now the default. Use `--column amount`
+  for the older benchmark. Evidence in `runs/e2e_id_32d5b914a8fa/`.
+- A pilot exposed an integer sequence ceiling on LIKE copies after a
+  type-only ALTER. The measured baseline includes SET NO MAXVALUE in
+  the same statement. All six generated IDs through 2,147,483,649.
+- Median response gap 7416.33 vs 227.81 ms, p99 7341.65 vs 56.79 ms,
+  operation time 7.46 vs 80.24 s (ALTER vs ShadowSwap). Swap 2's p99
+  rose to 637.83 ms during the run. The cause remains unproven.
+- Checked 38,090 requests, 28,558 writes and all three ID handoffs.
+  All 26 cached-plan errors recovered. No failed requests or mismatches.
+  One ANALYZE wait and three cleanup waits timed out and recovered.
+  The seed passed and all trial schemas were removed. 252 passed,
+  four optional tests skipped in 35.58 s.
+- Next is the one-command live graph
+  demo with kill and resume, followed by packaging and GitHub Actions,
+  the README with diagram, results and limits, then a mock interview.
+  Keep each lesson separate with its own quiz.
+
 ## Week 3 handoff
 
 **Week 3, full migration benchmark (Step 3 of the CLI series) — passed.**
 The student explained scheduling bias, the aggregate response gap versus
 individual latency, and why a cleanup timeout cannot undo a committed swap.
-Next, benchmark widening the primary key on fresh 10M copies.
 
 - `python3.13 -m shadowswap.end_to_end` alternated three plain ALTER
   and three throttled CLI runs on six fresh 10M copies. Same amount

@@ -1458,3 +1458,99 @@ Two distinct waits are directly attributable to autovacuum. See
 1. Why not compute p99 using only responses that finished during ALTER?
 2. How could Swap 3 have a 195 ms response gap and a 306 ms slowest request?
 3. What breaks if we treat a cleanup timeout as proof the swap rolled back and rename the old table back?
+
+## Week 4, Step 1 — widening the identity primary key
+
+### The pilot caught a sequence limit
+
+The first test created a fresh identity table and passed. The real
+benchmark uses `baseline.copy_orders()`, which creates a disposable
+table with `LIKE ... INCLUDING ALL`. On that path, the pilot in
+`runs/e2e_id_562a0fe62627/` failed the post-traffic sequence check.
+
+After plain `ALTER COLUMN id TYPE bigint`, both the column and the
+owned sequence were bigint. Yet `pg_sequence.seqmax` was 2,147,483,647.
+On that scratch copy a probe restarted the sequence at the limit,
+inserted ID 2,147,483,647 and saw SQLSTATE 2200H on the next insert.
+The probe rolled back and the original sequence position was restored.
+All 2,041 traffic writes still matched receipts before cleanup. This
+failed pilot is excluded from the six measured runs.
+
+A small comparison on the same server isolated the difference. A new
+identity column reached the bigint maximum. The LIKE copy retained the
+integer maximum, with or without restarting at 4 before widening.
+The regression test now uses the same copy path as the benchmark.
+Deleting the last issued ID also tests for accidental reuse.
+
+The timed baseline in `baseline.rewrite()` now does both changes in
+one statement on the disposable identity table.
+
+```sql
+ALTER TABLE orders
+    ALTER COLUMN id TYPE bigint,
+    ALTER COLUMN id SET NO MAXVALUE;
+```
+
+`swap._handoff_id()` already widens the owned sequence and sets
+NO MAXVALUE. `end_to_end.verify_identity()` checks ownership and
+the bigint maximum, then asks for a generated ID above every confirmed
+insert, including deleted ones. It restarts only the drained scratch
+sequence and inserts through 2,147,483,649. The probe rows and RESTART
+roll back. A normal sequence allocation can still advance the counter.
+These probes run after the timed operation, outside traffic and receipts.
+
+### Six measured runs
+
+On PostgreSQL 16.15, `python3.13 -m shadowswap.end_to_end --column id`
+alternated ALTER and throttled CLI runs in `runs/e2e_id_32d5b914a8fa/`.
+Every copy started with 10M rows. Four workers shared 100 scheduled
+requests/s with automatic preparation on and 10 s of traffic before
+and after. Gap is the longest time between responses. Nearest-rank
+p99 includes queue time for arrivals during the operation. The operation
+covers the baseline statement through commit or the entire CLI invocation.
+Trial time also covers setup, surrounding traffic, checks and cleanup.
+
+| Run | Gap ms | p99 ms | 0A000 | Failed | Mismatches | Writes | Operation s | Trial s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ALTER 1 | 7370.63 | 7295.46 | 4 | 0 | 0 | 2055 | 7.42 | 43.53 |
+| Swap 1 | 227.81 | 56.79 | 4 | 0 | 0 | 7597 | 81.33 | 115.06 |
+| ALTER 2 | 7586.31 | 7511.96 | 4 | 0 | 0 | 2072 | 7.63 | 44.68 |
+| Swap 2 | 586.86 | 637.83 | 4 | 0 | 0 | 7517 | 80.24 | 116.13 |
+| ALTER 3 | 7416.33 | 7341.65 | 4 | 0 | 0 | 2059 | 7.46 | 44.19 |
+| Swap 3 | 159.94 | 45.64 | 6 | 0 | 0 | 7258 | 76.77 | 110.36 |
+
+The median response gap fell 96.9% and median p99 fell 99.2%. The
+median CLI operation took 10.8 times as long. These are three pairs
+on one local instance. App traffic ran longer on the slower path.
+
+The audit recomputed all six timing summaries, matched 28,558 writes
+against receipts across 38,090 requests and checked each worker switched
+OID once per swap. The highest confirmed ID from the original table
+and the lowest on the promoted one were 10,002,280 → 10,002,281,
+10,002,252 → 10,002,253 and 10,002,168 → 10,002,169. Each copy's
+natural next ID was one above its highest traffic insert. All six then
+generated 2,147,483,647, 2,147,483,648 and 2,147,483,649.
+
+All 26 cached-plan errors recovered on the single permitted retry.
+Separately, lock samples and server logs identify autovacuum PID 85167
+blocking Swap 1's pre-ANALYZE lock once, and PID 85821 blocking Swap 2's
+cleanup for three attempts. Both recovered within the ordinary retry
+budget. No CLI resume was needed.
+
+Swap 2's 107 requests over 500 ms were scheduled in seconds 30 and 31.
+The slowest spent 650 ms waiting for a worker and 430 ms in service.
+The first confirmed write on the promoted OID finished at 90.198 s.
+A checkpoint began shortly before the spike. Timing alone cannot
+establish the cause. All trials and the excluded pilot were cleaned up.
+The original seed passed again. Suite result was 252 passed, four
+optional skips in 35.58 s.
+
+### Week 4 Step 1 quiz — passed
+
+Check sequence ownership, position and MAXVALUE independently. Even
+a bigint sequence can stop at 2,147,483,647. The spike occurred long
+before the first confirmed write on the promoted table.
+
+1. Why not accept the migration after checking only that the ID column and sequence both say bigint?
+2. What breaks if the original sequence issued ID 500, that row was deleted, and the promoted sequence restarts at MAX(id) + 1 when MAX(id) is 499?
+3. How can we tell whether Swap 2's 638 ms p99 spike came from the final rename, and what remains unknown?
