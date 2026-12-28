@@ -2,12 +2,11 @@
 
 import argparse
 import subprocess
-from pathlib import Path
 
 import psycopg
 
 from shadowswap.baseline import retry_lock
-from shadowswap.db import connect_demo
+from shadowswap.db import connect_demo, project_dir
 from shadowswap.preflight import preflight
 
 
@@ -39,7 +38,7 @@ def demo_free_bytes() -> int | None:
         output = subprocess.check_output(
             ["docker", "compose", "exec", "-T", "db", "df", "-B1",
              "--output=avail", "/var/lib/postgresql/data"],
-            cwd=Path(__file__).resolve().parents[1],
+            cwd=project_dir(),
             stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=5,

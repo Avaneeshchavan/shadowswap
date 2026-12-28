@@ -4,10 +4,16 @@ from pathlib import Path
 import psycopg
 
 
+def project_dir() -> Path:
+    """An installed command uses the caller's Compose directory."""
+    root = Path(__file__).resolve().parents[1]
+    return root if (root / "compose.yaml").is_file() else Path.cwd()
+
+
 def connect_demo(*, benchmark: bool = False) -> psycopg.Connection:
     """Connect to the local PostgreSQL instance in compose.yaml."""
     password_file = Path(os.environ.get("SHADOWSWAP_DEMO_SECRET",
-                                       Path(__file__).resolve().parents[1] / ".postgres-password"))
+                                       project_dir() / ".postgres-password"))
     port = os.environ.get("SHADOWSWAP_DEMO_PORT", "55432")
     try:
         return psycopg.connect(

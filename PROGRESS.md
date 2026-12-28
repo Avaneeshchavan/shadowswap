@@ -2,9 +2,23 @@
 
 ## Week 4 handoff
 
-**Step 2, one-command demo — quiz pending.** Leave this lesson uncommitted.
-The final three questions are in `docs/INTERVIEW.md`. Step 1 (3a4f637)
-and Week 3 (904fbb8) are on origin/main.
+**Step 3, packaging and GitHub Actions — passed.** The quiz covered
+install isolation, project files and the limits of checking CLI help.
+A separate CI snapshot at 23600a9 on
+`ci/step-3-packaging` passed [GitHub Actions](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52314316717).
+
+- Fresh Python 3.13.9 venv, regular pip install, pip check and
+  `tests/check_install.py` passed outside the checkout. A disposable
+  five-row migration preserved every row and generated bigint ID 6.
+- PostgreSQL 16 on GitHub Actions, 255 passed and four opt-in vacuum
+  tests skipped per job. Python 3.12 took 38.03 s and 3.13 took 45.38 s
+  for pytest. No new open bugs.
+- Next, check the installed CLI against a second local database.
+  Quiz on connection selection before Step 4 (README and MIT license).
+
+**Step 2, one-command demo — passed and pushed as d68020f.** The quiz
+covered committed checkpoints, killing just the copier, and checking
+triggered writes with receipts and final contents.
 
 - `./demo` starts isolated PostgreSQL 16, a live graph, four workers
   and a real ID migration. Default 50,000 rows. Kill the copier once
@@ -16,8 +30,6 @@ and Week 3 (904fbb8) are on origin/main.
   mismatches. All demo projects removed. Original 10M seed unchanged.
   The automated test also passed (869 writes while stopped).
   Suite result was 255 passed, four optional skips in 51.04 s.
-- Next after the quiz is Step 3, packaging and GitHub Actions. Keep
-  the full README and mock interview for their separate lessons.
 
 **Step 1, 10M identity benchmark — passed.** The quiz covered sequence
 wiring and limits, avoiding reuse of deleted IDs, and distinguishing

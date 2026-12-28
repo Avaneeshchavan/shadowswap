@@ -6,3 +6,6 @@ __pycache__/
 .DS_Store
 runs/
 .venv-demo/
+build/
+dist/
+*.egg-info/

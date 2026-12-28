@@ -15,7 +15,7 @@ from shadowswap.swap import swap
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(prog="python -m shadowswap", description=__doc__)
+    parser = argparse.ArgumentParser(prog="shadowswap", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
 
     def command(name, help_text):

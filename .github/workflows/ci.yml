@@ -1,0 +1,47 @@
+name: ShadowSwap CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install and check the package outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv venv
+          venv/bin/python -m pip install "${GITHUB_WORKSPACE}[test]"
+          venv/bin/python -m pip check
+          venv/bin/python -I "$GITHUB_WORKSPACE/tests/check_install.py"
+      - name: Start disposable PostgreSQL 16
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp "$GITHUB_WORKSPACE/compose.yaml" .
+          umask 077
+          python -c 'import secrets; print(secrets.token_urlsafe(32))' > .postgres-password
+          docker compose up --wait
+      - name: Run the default suite against the installed package
+        working-directory: ${{ runner.temp }}
+        run: venv/bin/python -m pytest -q "$GITHUB_WORKSPACE/tests"
+      - name: Remove the test database
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ -f compose.yaml ]; then
+            docker compose down --volumes
+          fi
+          rm -f .postgres-password

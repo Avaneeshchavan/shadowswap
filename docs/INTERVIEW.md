@@ -1588,8 +1588,46 @@ writes. Four errors recovered. Confirmed all four test projects were
 removed and the original 10M seed still passed. The suite passed 255
 tests with four optional skips in 51.04 s.
 
-### Week 4 Step 2 quiz — pending
+### Week 4 Step 2 quiz — passed
 
 1. Why not use the last checkpoint displayed in the browser as the resume cursor?
 2. What breaks if the kill button stops the entire Compose project instead of only the migration child?
 3. The graph showed 2,437 more writes while the copier was down. How did those changes reach the shadow, and how did we check them after cutover?
+
+## Week 4, Step 3 — packaging and GitHub Actions
+
+The first fresh environment couldn't import ShadowSwap. pip refused
+the directory because it lacked package metadata. From the checkout,
+run `python -m pip install .` in a fresh Python 3.12+ virtual environment.
+Use `python -m pip install '.[test]'` to include pytest.
+
+`pyproject.toml` connects the installed `shadowswap` command to
+`shadowswap.__main__.main()`. An editable install can hide missing
+dashboard files by loading them from the checkout. The wheel includes
+all four assets. Run `python -I /path/to/tests/check_install.py` outside
+the checkout to check their location and the four commands.
+
+Run database commands from the directory containing `compose.yaml`
+and `.postgres-password`. The installed CLI uses `db.project_dir()`
+for both the credential lookup and the Docker volume space check.
+In a fresh Python 3.13.9 environment, pip check and the install check
+passed before installing any test tools. On a disposable database,
+`shadowswap run public orders id --batch-size 2` copied through keys
+2, 4 and 5. Status showed swapped, all five rows matched and the next
+insert returned bigint ID 6. Docker removed the project and its volume.
+
+[Actions run 52314316717](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52314316717)
+tested 23600a9 on Ubuntu with PostgreSQL 16. Each job installed the
+package in a new venv and ran from a temporary directory with its own
+Compose file and generated password. Both jobs passed 255 tests and
+skipped four opt-in vacuum probes. Pytest took 38.03 s on Python 3.12
+and 45.38 s on 3.13.
+
+### Week 4 Step 3 quiz — passed
+
+ID 6 checks the next generated value for the role used. It doesn't
+establish other roles' privileges or prove all old objects were removed.
+
+1. Why not test the package only with an editable install inside the checkout?
+2. What breaks if the installed CLI looks for the password and Compose file under `site-packages`?
+3. What did the five-row migration and the next insert prove beyond a successful `shadowswap --help`?
