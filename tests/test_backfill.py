@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event
 from time import monotonic, sleep
 
@@ -45,7 +46,8 @@ def wait_for_blocker(observer, waiting, holder, job):
     return False
 
 
-def race_after_read(migration, write):
+@contextmanager
+def paused_copy(migration):
     app, observer, owner, run = migration
     # Pause the copier after it read ID 1, just before the shadow insert.
     # The app's trigger does not take this test-only advisory lock.
@@ -60,15 +62,29 @@ def race_after_read(migration, write):
     """)
     app.execute("ALTER TABLE orders__shadow ADD CHECK (batch_test.pause_copy())")
     owner.execute("SET batch_test.copying = 'yes'")
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(1) as pool:
         with observer.transaction():
             observer.execute("SELECT pg_advisory_xact_lock(84031)")
             copy = pool.submit(copy_batch, owner, run, 1)
             assert wait_for_blocker(observer, owner, observer, copy)
-            change = pool.submit(app.execute, write)
-            # With a row lock the app must wait. Without it the app commits here.
-            assert wait_for_blocker(observer, app, owner, change) or change.done()
+            yield
         assert copy.result(timeout=5).retries == 0
+
+
+@pytest.mark.parametrize("lock", ["SHARE", "KEY SHARE"])
+def test_shared_reader_can_lock_the_row_during_copy(migration, lock):
+    app, *_ = migration
+    with paused_copy(migration):
+        row = app.execute(f"SELECT amount FROM orders WHERE id = 1 FOR {lock} NOWAIT").fetchone()
+        assert row == (10,)
+
+
+def race_after_read(migration, write):
+    app, observer, owner, _ = migration
+    with ThreadPoolExecutor(1) as pool:
+        with paused_copy(migration):
+            change = pool.submit(app.execute, write)
+            assert wait_for_blocker(observer, app, owner, change)
         assert change.result(timeout=5).rowcount == 1
 
 
@@ -234,3 +250,12 @@ def test_trial_counts_missing_extra_and_wrong_amount_separately(migration):
     assert compare_orders(app) == {
         "live_rows": 3, "shadow_rows": 3, "missing": 1, "extra": 1, "different": 1
     }
+
+
+def test_control_matches_original_window_and_load():
+    from shadowswap.backfill_trial import control_window
+
+    report = dict(backfill_start_ns=1001, backfill_end_ns=3027, rate=100, workers=4)
+    assert control_window(report) == (1001, 3027)
+    with pytest.raises(ValueError, match="workload"):
+        control_window(dict(report, rate=200))

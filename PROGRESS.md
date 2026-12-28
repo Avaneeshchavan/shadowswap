@@ -2,12 +2,35 @@
 
 ## Week 2 handoff
 
-**Week 2, Steps 1–8 passed.** Next, repeat the benchmark with controls,
-compare source row locks and plan the swap. Verification at a consistent
-snapshot comes before implementing the swap. The autovacuum timeout
-experiment for the swap remains open.
+**Week 2, Steps 1–8 and the follow-up passed.** The swap is a plan only.
+Next is live verification at a consistent snapshot. The swap's
+autovacuum timeout experiment remains open.
 
-### Week 2, Step 8 — batched backfill
+### Step 8 follow-up — lock choice and control measurements
+
+- The original lesson was pushed to GitHub main at 066cf1e. The
+  follow-up changes `copy_batch()` to `FOR SHARE`. The original
+  `FOR UPDATE` blocked two shared readers. Both now succeed with
+  `NOWAIT` while updates and deletes still wait. All 41 backfill and
+  recovery tests passed, including the multi-row conflict.
+- `python3.13 -m shadowswap.backfill_trial --control-for PATH` accepts
+  a backfill's `results.json`. It creates another full 10M copy with
+  active triggers and repeats the arrival schedule without copying.
+  Compare `slowest_during` for the matched windows. The overall peak
+  can fall in warmup or cooldown.
+- Three fresh backfills with `FOR SHARE` took 53.972, 55.466 and
+  56.117 seconds. Median copy speed was 180,272 inserts/s, with
+  178,181 inserts/s in the slowest run. The three trials logged
+  22,558 requests, 16,914 verified writes, zero errors, zero lock
+  retries and zero missing, extra or different rows.
+- Median / worst per-window maximum was 162.94 / 251.33 ms during
+  copying and 203.45 / 342.73 ms in the matched controls. Median p99
+  was higher with copying (73.63 vs 13.32 ms). Pair 2 spanned a pause
+  between sessions. See `runs/step8_pairs_90a575bc04bd/comparison.csv`
+  and `docs/INTERVIEW.md`. The default suite passed 141 tests and
+  skipped the two opt-in vacuum probes. All six trial schemas are gone.
+
+### Week 2, Step 8 — original batched backfill
 
 - `shadowswap/backfill.py` copies a guarded, mirroring run. Iterate
   `backfill(owner, run, batch_size=5000)` to commit one primary-key

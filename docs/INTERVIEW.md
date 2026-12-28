@@ -585,8 +585,9 @@ metadata together avoids orphaned triggers and duplicate installation.
 for this pass. Inserts beyond that point already reach the shadow by
 trigger. A restart can take a fresh upper bound. Each `copy_batch()`
 checks the guarded run and mirror, then locks the next source rows in
-primary-key order with `FOR UPDATE`. A gap in the keys costs no extra
-batch. The app can still change rows outside the batch.
+primary-key order with `FOR SHARE` (originally `FOR UPDATE`). A gap in
+the keys costs no extra batch. The app can still change rows outside
+the batch.
 
 **Example.** The app updates IDs 1 and 2 before the first batch scans
 them. Both are already mirrored, so `ON CONFLICT (id) DO NOTHING` inserts
@@ -628,7 +629,7 @@ before or after commit. Before commit, both the copy and checkpoint
 disappeared. After commit, both survived. A new guarded session completed
 the remaining rows in either case. The mirror stayed active.
 
-### One local 10M-row trial
+### Original 10M-row trial with FOR UPDATE
 
 `python3.13 -m shadowswap.backfill_trial` created a fresh copy of
 `benchmark.orders` on PostgreSQL 16.15 in Docker. Four workers scheduled
@@ -680,14 +681,155 @@ loop catches lock acquisition failures (`55P03`). A detected deadlock
 (`40P01`) would propagate. Saving key 5 separately could make recovery
 skip every uncommitted row through 5.
 
-## Week 2 — planned decisions and interview questions
+### Step 8 follow-up — choosing a row lock
 
-**Why recheck before swapping?** Dependencies can appear after preflight.
-Check again under the final lock. Refuse unsupported dependencies to avoid
-leaving them attached to the retired table. The swap still needs its
-own measurements.
+The original copier used `FOR UPDATE` to keep each source row stable
+through the insert and checkpoint. It also blocked apps taking shared
+row locks. `copy_batch()` only reads the source, so the design's
+`FOR SHARE` is sufficient. Both modes allow a plain read and block a
+delete or an update to `amount`. A copier using `FOR KEY SHARE` would
+allow that update. See the [PostgreSQL 16 row lock conflict table](https://www.postgresql.org/docs/16/explicit-locking.html#LOCKING-ROWS).
 
-**Open swap decision.** When autovacuum holds a conflicting lock, test
-how the swap's `lock_timeout` should compare with `deadlock_timeout`.
-Confirm the blocker during the wait and compare outcomes before choosing
-a setting in the swap lesson. The backfill rule stays unchanged.
+In `tests/test_backfill.py`, `paused_copy()` holds the copier just
+before its shadow insert. With the original lock, both shared reads
+failed immediately with `55P03` using `NOWAIT`. With `FOR SHARE`,
+both the app's `FOR SHARE` and `FOR KEY SHARE` read 10 cents while
+the copy was paused. The delete and update tests observed the writer
+waiting on the copier. All 41 backfill and recovery cases passed,
+including the opposite lock order, the two-row clash and crash recovery.
+This demonstrates compatibility. The traffic benchmark uses ordinary
+reads and cannot isolate the effect of this lock change.
+
+### Three 10M backfills with FOR SHARE
+
+Each run used PostgreSQL 16.15 in Docker, a fresh 10M copy, four
+workers, 100 arrivals/s, prepared statements enabled and batches of
+5,000. The timer covers backfill through commit. Each run had 10 seconds
+of traffic on either side. The earlier `FOR UPDATE` trial is separate.
+
+| Run | Copy time | Scanned/s | Inserted/s | Requests | Confirmed writes | Final rows per table |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 53.972 s | 185,281 | 185,264 | 7,398 | 5,546 | 10,000,000 |
+| 2 | 55.466 s | 180,289 | 180,272 | 7,548 | 5,660 | 10,000,004 |
+| 3 | 56.117 s | 178,198 | 178,181 | 7,612 | 5,708 | 10,000,004 |
+| Median | 55.466 s | 180,289 | 180,272 | 7,548 | 5,660 | 10,000,004 |
+| Worst performance | 56.117 s | 178,198 | 178,181 | — | — | — |
+
+Each trial committed 2,000 batches with zero lock retries. Across all
+three, 16,914 writes matched receipts out of 22,558 total requests.
+No requests failed. A full join after each drain found zero missing,
+extra or different rows. Before and after each run, the seed and its
+identity sequence passed the unchanged-source check.
+
+**Comparison method.** `shadowswap.backfill_trial --control-for` uses
+the backfill report's start and end offsets on another fresh 10M copy.
+Triggers remain enabled while the copier is idle. Controls validate live
+data and write receipts. Their shadows only contain mirrored writes.
+The same arrival times and action mix apply, with random order IDs.
+The windows contain requests scheduled at or after the start and before
+the end. Latency includes time waiting for dispatch. The 99th percentile
+uses the nearest rank within each window. Summary rows take the median
+and maximum of each column across runs.
+
+| Pair | Scheduled per window | Peak with copy | Peak idle | p99 with copy | p99 idle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5,397 | 142.58 ms | 183.11 ms | 40.11 ms | 13.32 ms |
+| 2 | 5,547 | 251.33 ms | 342.73 ms | 91.01 ms | 75.44 ms |
+| 3 | 5,611 | 162.94 ms | 203.45 ms | 73.63 ms | 7.47 ms |
+| Median | 5,547 | 162.94 ms | 203.45 ms | 73.63 ms | 13.32 ms |
+| Worst latency | — | 251.33 ms | 342.73 ms | 91.01 ms | 75.44 ms |
+
+The slowest single request was in the control in every pair, yet p99
+was higher during every copy. For the worst control delete, 243.45 ms
+of the 342.73 ms elapsed before dispatch. The worst backfill update
+waited 112.09 ms before dispatch and spent 139.23 ms in service.
+The slowest request across the three complete backfill runs took
+255.23 ms in run 1's cooldown. Three pairs on one machine cannot
+establish the cause of a spike. Pair 2's control ran about ten hours
+after its backfill when work resumed. Host load could have changed.
+
+All six logs were checked against their receipts and all three pairs
+matched on scheduled times and operation types. The controls also had
+22,558 requests, 16,914 confirmed writes and zero errors. The six
+trial schemas were removed. Local `runs/step8_pairs_90a575bc04bd/comparison.csv`
+lists the source folders, window counts and timings. The default suite
+passed 141 tests in 12.77 s and skipped two opt-in vacuum probes.
+
+## Swap plan — design only
+
+1. **Verify before pausing writes.** Keep mirroring active. Compare all
+   keys and values in one consistent snapshot under live traffic. Stop on
+   any difference. Do the expensive scan outside the exclusive lock.
+2. **Acquire locks and repeat the safety checks.** Keep the session guard.
+   In one short transaction lock the live table first, then the shadow,
+   in [ACCESS EXCLUSIVE mode](https://www.postgresql.org/docs/16/explicit-locking.html).
+   Recheck the run, both object IDs, dependencies, sequence and exact
+   triggers. Protect the new table's OID too, since the name will point
+   to a different object at commit. Abort the attempt if anything changed.
+3. **Hand off IDs and names together.** While writes are fenced, take
+   the sequence and table checks below, detach the mirror, retire the old
+   table and promote the shadow. Guard the retired table against writes.
+   Record the completed phase and both table identities in that same
+   transaction. Leave deletion of the retired table to later cleanup.
+4. **Reconcile after commit.** Check the live OID, sequence ownership,
+   generated IDs and application receipts. Acknowledged writes must be
+   present exactly once. Keep an unexplained outcome available for
+   inspection and stop automatic cleanup.
+
+**Open timeout decision.** Even waiting for the exclusive lock can queue
+later reads and writes. Test a short candidate (the smaller of 150 ms
+and half `deadlock_timeout`) against a longer wait on an isolated table
+with observed regular autovacuum. Compare queue latency, failures, retries
+and whether vacuum finished. Repeat with a long app transaction. Capture
+blocking PIDs and lock modes. Roll the entire attempt back on timeout
+and back off outside the transaction. Bound retries and never cancel
+the app. A [lock timeout](https://www.postgresql.org/docs/16/runtime-config-client.html#GUC-LOCK-TIMEOUT)
+applies per acquisition, so measure the total pause separately.
+The trigger experiment is evidence for a candidate only. Choose the swap
+setting after this test. [Anti-wraparound vacuum](https://www.postgresql.org/docs/16/routine-vacuuming.html#AUTOVACUUM)
+is exempt from ordinary automatic interruption.
+
+**ID handoff.** For ascending, increment-one IDs, take the greater of the
+next safe sequence value and one above the highest stored ID. Respect
+`is_called`, empty tables and reserved cache values. For example, when
+ID 10 was issued then rolled back and 9 is the largest row, continue at
+11. Fence concurrent sequence allocation or refuse unsupported direct
+sequence consumers. For serial, remove the retired default and transfer
+the original sequence's default and ownership. For identity, keep the
+shadow's own sequence and restart it at the safe value. Prefer
+[transactional restart](https://www.postgresql.org/docs/16/sql-altersequence.html)
+because [setval survives rollback](https://www.postgresql.org/docs/16/functions-sequence.html).
+Test cached sessions, unused sequences, manual high IDs, deletion,
+rollback, ownership after cleanup and the first ID above 2,147,483,647
+when widening the key. Check the sequence's data type and limits too.
+
+**Waiting writers.** An earlier writer must finish with its mirror
+before the exclusive lock is granted. Queue fresh inserts, updates and
+deletes during the swap. Check their actual destination after both
+commit and rollback, including the table OID, receipts and retired data.
+Keep automatic prepared statements enabled. Test existing and fresh
+connections and transactions with old snapshots. Record client errors
+such as the baseline's `0A000` separately. A lost reply needs receipt
+reconciliation before any retry.
+
+**Crash at commit.** Kill the worker before the renames, between them,
+just before commit and after the server commits but before the client
+knows. On disconnect, uncommitted DDL, checkpoint and transactional
+sequence changes roll back together. A replacement worker must reacquire
+the guard and read the run by ID, then check both table OIDs. Resume
+or abort only a verified pre-swap state. If the swap committed, keep the
+promoted table live even if the client saw a disconnect. Never swap back
+automatically. A disagreement between metadata and objects requires
+investigation.
+
+### Follow-up quiz — passed
+
+1. Why not use `FOR KEY SHARE` in the copier if the app only changes `amount`?
+2. ID 10 was issued and rolled back. The largest stored ID is 9. Which ID should the next insert get after the swap, and why?
+3. What breaks if the worker loses the commit reply and immediately swaps the tables back?
+
+`FOR KEY SHARE` allows a non-key update during copying. `FOR SHARE`
+keeps that write ordered with the copy. A rolled-back `nextval` still
+uses ID 10, so the next ordinary ID is 11. After a lost commit reply,
+check the phase and table identities first. Switching back after a
+successful swap could hide every new write on the promoted table.

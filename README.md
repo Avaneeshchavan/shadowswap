@@ -135,6 +135,20 @@ successful run removes its trial schema and leaves `results.json`,
 `traffic.jsonl` and `receipts.csv` in `runs/backfill_<id>/`. The trial
 never swaps tables.
 
+To measure the same workload with the copier idle, pass the report from
+that run. Replace the example folder with the one the runner printed.
+
+```sh
+python3 -m shadowswap.backfill_trial --control-for runs/backfill_90a575bc04bd/results.json
+```
+
+The control creates another 10M copy and installs the same triggers.
+It schedules the same number and mix of requests in the same time window.
+Random IDs can differ. Compare `slowest_during.latency_ms` in the two
+reports. The control checks confirmed writes against receipts and live
+rows. Its shadow only contains trigger writes, so a full comparison
+applies only to the backfill run.
+
 ## Week 1 baseline results
 
 On PostgreSQL 16.15 in local Docker, the three completed trials had a

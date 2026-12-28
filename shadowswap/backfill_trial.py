@@ -1,5 +1,6 @@
 """Measure only backfill under the baseline workload on a disposable 10M copy."""
 
+import argparse
 import json
 from contextlib import ExitStack
 from pathlib import Path
@@ -36,11 +37,25 @@ def compare_orders(conn):
     return dict(zip(("live_rows", "shadow_rows", "missing", "extra", "different"), row))
 
 
-def measure(owner, run, folder, search):
+def control_window(report):
+    """Use the same scheduled arrivals in both windows, including boundary requests."""
+    if (report["rate"], report["workers"]) != (baseline.RATE, baseline.WORKERS):
+        raise ValueError("Control and backfill must use the same workload")
+    start, end = report["backfill_start_ns"], report["backfill_end_ns"]
+    if not 0 < start < end:
+        raise ValueError("Invalid backfill timing")
+    return start, end
+
+
+def measure(owner, run, folder, search, window=None):
     batches = []
     timing = []
 
-    def copy(conn, schema, origin, attempts):
+    def operation(conn, schema, origin, attempts):
+        if window is not None:
+            # The scheduler continues sending requests until this deadline plus cooldown.
+            attempts.append(window)
+            return origin + window[1]
         baseline.wait_until(origin + baseline.BEFORE * baseline.SECOND)
         start = monotonic_ns()
         for batch in backfill(conn, run, BATCH_SIZE):
@@ -58,31 +73,43 @@ def measure(owner, run, folder, search):
             client.autocommit = True
             client.execute(search)
         output = stack.enter_context(path.open("x"))
-        sent = baseline.traffic(owner, clients, run.schema, output, timing, operation=copy)
+        sent = baseline.traffic(owner, clients, run.schema, output, timing, operation=operation)
 
     events = [json.loads(line) for line in path.read_text().splitlines()]
     if sorted(e["op"] for e in events) != list(range(1, sent + 1)):
         raise ValueError("Incomplete schedule. Retaining trial.")
     start, end = timing[0]
-    report = baseline.summarize(events, start, end, operation="backfill")
+    kind = "control" if window else "backfill"
+    report = baseline.summarize(events, start, end, operation=kind)
     if any(set(report[k]) != {"before", "during", "after"} for k in ("scheduled", "queued")):
-        raise ValueError("Traffic did not span the backfill. Retaining trial.")
+        raise ValueError("Traffic did not span the measurement. Retaining trial.")
+    report.update(
+        rate=baseline.RATE, workers=len(clients),
+        slowest_during=max((e for e in events if start <= e["scheduled_ns"] < end),
+                           key=lambda e: e["latency_ms"]),
+    )
+    if window:
+        return events, report
     scanned = sum(b.scanned for b in batches)
     inserted = sum(b.inserted for b in batches)
     seconds = (end - start) / baseline.SECOND
     report.update(
-        rate=baseline.RATE, workers=len(clients), batch_size=BATCH_SIZE, batches=len(batches),
+        batch_size=BATCH_SIZE, batches=len(batches),
         retries=sum(b.retries for b in batches), scanned=scanned, inserted=inserted,
         scanned_per_second=scanned / seconds, inserted_per_second=inserted / seconds,
         last_key=batches[-1].last_key, through_key=batches[0].through_key,
-        slowest_during=max((e for e in events if start <= e["scheduled_ns"] < end),
-                           key=lambda e: e["latency_ms"]),
     )
     return events, report
 
 
 def main():
-    name = f"backfill_{uuid4().hex[:12]}"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--control-for", type=Path, metavar="RESULTS_JSON",
+                        help="repeat the schedule on another mirrored copy without backfill")
+    args = parser.parse_args()
+    reference = json.loads(args.control_for.read_text()) if args.control_for else None
+    window = control_window(reference) if reference is not None else None
+    name = ("control_" if window else "backfill_") + uuid4().hex[:12]
     folder = Path("runs") / name
     folder.mkdir(parents=True)
     print(f"Saving results under {folder}", flush=True)
@@ -103,19 +130,25 @@ def main():
             create_shadow(owner, name, "orders", "amount")
             run = resume(owner, load_run(owner, name, "orders"))
             print(f"Scheduling {baseline.RATE} requests/s with triggers active", flush=True)
-            events, result = measure(owner, run, folder, search)
+            events, result = measure(owner, run, folder, search, window)
             result.update(run=name, postgres=admin.info.parameter_status("server_version"),
                           source_before=before)
             baseline.save(folder / "results.json", result)
-            print("Traffic drained. Checking receipts and both tables.", flush=True)
+            print("Traffic drained. Checking results.", flush=True)
             result["verified_writes"] = baseline.verify(admin, events, folder / "receipts.csv")
-            comparison = retry_lock(lambda: compare_orders(admin))
-            result["comparison"] = comparison
+            current = load_run(owner, name, "orders")
+            if window:
+                # The control shadow contains only trigger writes. No seed rows were copied.
+                result["control_for"] = reference["run"]
+                failed = current != run or result["scheduled"] != reference["scheduled"]
+            else:
+                comparison = retry_lock(lambda: compare_orders(admin))
+                result["comparison"] = comparison
+                failed = (current.last_key != result["last_key"]
+                          or any(comparison[k] for k in ("missing", "extra", "different")))
             result["source_after"] = retry_lock(lambda: baseline.check_source(admin))
             baseline.save(folder / "results.json", result)
-            current = load_run(owner, name, "orders")
-            if (current.last_key != result["last_key"] or result["errors"]
-                    or any(comparison[k] for k in ("missing", "extra", "different"))):
+            if failed or result["errors"]:
                 raise ValueError("Trial failed. Retaining the schema and results for inspection.")
             abort(owner, current)
 

@@ -49,12 +49,12 @@ def copy_batch(conn, run: Run, batch_size: int, *, through_key: int | None = Non
             after = sql.SQL("AND {} > %s").format(key)
             params.append(run.last_key)
         params.append(batch_size)
-        # A delete leaves no conflicting key. Keep the source row locked until
-        # commit so its trigger cannot finish deleting before our insert.
+        # FOR SHARE holds off deletes and updates through commit while letting
+        # the app take shared row locks. A delete leaves no conflicting key.
         last, scanned, inserted = conn.execute(sql.SQL("""
             WITH batch AS MATERIALIZED (
                 SELECT {rows} FROM {source} WHERE {key} <= %s {after}
-                ORDER BY {key} LIMIT %s FOR UPDATE
+                ORDER BY {key} LIMIT %s FOR SHARE
             ), copied AS (
                 INSERT INTO {shadow} ({rows}) OVERRIDING SYSTEM VALUE
                 SELECT {rows} FROM batch
