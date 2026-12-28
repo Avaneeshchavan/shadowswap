@@ -218,6 +218,39 @@ removing its own trial tables. A failed check retains that trial for
 inspection. The original table never receives workload traffic from this
 command.
 
+## Compare ALTER with the full throttled migration
+
+Use the same untouched seed and run only this workload.
+
+```sh
+python3 -m shadowswap.end_to_end
+```
+
+One process alternates plain ALTER and `shadowswap run ... orders amount
+--throttle` three times each. Every trial gets its own 10M-row copy,
+independent sequence and `VACUUM ANALYZE` before traffic. Both paths
+widen `amount` from integer to bigint. Four workers share 100 scheduled
+requests/s, with ten seconds of traffic on either side of the operation.
+
+See `runs/e2e_<id>/results.json` and the per-trial logs. Operation time
+includes any ALTER lock retries or the entire CLI invocation through
+swap and exit. Total trial time also includes setup, traffic before and
+after, draining, verification and cleanup. The two checks of the original
+seed are outside individual trial times. Both methods sample waiting
+DDL locks every 50 ms during traffic and cleanup in `locks.jsonl`.
+
+If the CLI reports a lock timeout, the runner reads the saved state.
+It permits up to two resumes of the same mirroring run on the original
+OID. The traffic and operation clock keep running. Other failures stop
+the experiment. The runner never reverses a committed swap.
+
+The p99 uses nearest rank for requests scheduled during the operation,
+including queue time even if a response arrives after cutover. The stall
+is the largest gap between consecutive responses across the traffic log.
+The error counts include recovered attempts. Failed requests count final
+outcomes. Only verified copies are removed. If a trial fails, inspect its
+logs and migration status before taking further action.
+
 ## Verify a backfilled run
 
 For a retained migration, run `python3 -m shadowswap status SCHEMA TABLE`

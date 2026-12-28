@@ -1366,3 +1366,95 @@ only that this batch finished under budget.
 1. A batch commits in 50 ms without retries. How much time does the copier request for its pause, and what happens if the next batch takes 12 ms?
 2. Why not use the app's p99 as the throttle input, and what can batch duration tell us instead?
 3. What breaks if we sleep before committing the batch and releasing its row locks?
+
+### Full migration benchmark — pilot runs
+
+Two incomplete sessions are separate from the six measured trials.
+We kept the raw logs, checked confirmed writes and removed only the
+verified scratch schemas. PostgreSQL timestamps below are UTC on
+December 28, 2026.
+
+- `e2e_0bf1b73dfd3a_1_alter` exhausted ten 150 ms lock waits on ALTER
+  between 11:07:03.324 and 11:07:12.144. The column was still integer.
+  All 1,899 requests succeeded and 1,423 writes matched receipts.
+  The table's last autovacuum finished at 11:07:13.600. We added the
+  same VACUUM ANALYZE to every fresh copy before starting traffic.
+- `e2e_91bf7ec2c3ed` completed one ALTER. Its first throttled CLI run
+  reached key 10M, then PID 78728 failed ten times to get SHARE UPDATE
+  EXCLUSIVE on orders__shadow between 11:10:09.235 and 11:10:18.105.
+  That is the lock before ANALYZE in swap(), before verification and
+  cutover. The shadow's last autovacuum and autoanalyze finished at
+  11:10:17.360 and 11:10:18.660. The run remained in mirroring. All
+  9,504 requests succeeded. Rechecked 7,128 writes and the 10M rows
+  on each side with zero differences before aborting.
+- The maintenance timestamps are evidence of timing only. Neither
+  pilot sampled the blocking PID during the operation. In the final
+  design both methods sample waiting DDL locks every 50 ms during
+  traffic and cleanup. A short wait can fall between samples.
+
+### Three alternating pairs on 10M rows
+
+One PostgreSQL 16.15 session in `runs/e2e_665afd5d8666/`. Each trial
+used a fresh identity sequence and 10M-row copy, VACUUM ANALYZE,
+four psycopg workers and 100 arrivals/s. The same mix of reads,
+updates, inserts and deletes ran for ten seconds before and after
+widening orders.amount from integer to bigint. Automatic statement
+preparation stayed on. ALTER went first in each pair.
+
+| Method | Gap ms | p99 ms | 0A000 | Failed | Mismatches | Verified writes | Operation s | Trial s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| ALTER 1 | 7278.56 | 7203.66 | 4 | 0 | 0 | 2049 | 7.32 | 41.32 |
+| Swap 1 | 212.44 | 55.32 | 6 | 0 | 0 | 7488 | 79.86 | 113.99 |
+| ALTER 2 | 7841.87 | 7768.40 | 4 | 0 | 0 | 2090 | 7.89 | 42.24 |
+| Swap 2 | 205.82 | 51.15 | 5 | 0 | 0 | 8208 | 89.45 | 123.72 |
+| ALTER 3 | 7468.91 | 7390.65 | 4 | 0 | 0 | 2064 | 7.52 | 42.20 |
+| Swap 3 | 194.62 | 42.52 | 4 | 0 | 0 | 7301 | 77.36 | 151.39* |
+
+In `end_to_end.summarize_trial()`, the gap spans consecutive responses
+anywhere in the workload. The nearest-rank p99 uses finish minus
+scheduled time for arrivals during the operation. A request that waits
+in a worker queue until after commit still counts. For example, Swap 3
+had a 194.62 ms response gap but the slowest individual request took
+305.80 ms. Other workers can still respond while one request waits.
+
+The operation timer covers ALTER through commit or the full throttled
+CLI process through swap and exit. All six completed in one invocation
+each. Trial time also covers copy setup, warmup, cooldown, draining,
+verification and removal. *Swap 3 reached verification in about 110.76 s.
+The automatic cleanup timed out. Its 151.39 s wall time runs from
+directory creation through manual recovery including investigation,
+using filesystem birth time and the clock after successful removal.
+The original per-trial results and recovery.json are both retained.
+
+Independent checks recomputed the metrics and checked the schedule and
+receipts for 38,947 requests and 29,200 writes. Each worker's write OIDs
+switched once on swap. All 27 cached-plan errors recovered on one
+retry. Each CLI verified its mirror at one snapshot. After traffic,
+`baseline.verify()` matched confirmed writes to receipts, checked every
+seeded amount plus its increments, and reconciled inserts and deletes.
+All scratch schemas were removed. The seed remained 10M correct rows
+with integer columns and the original sequence position.
+
+Two distinct waits are directly attributable to autovacuum. See
+`ddl-waits.log` and the trial `locks.jsonl` files. Times are UTC.
+
+- Swap 2 had nine 55P03 errors before ANALYZE. Samples from 11:16:30.207
+  to 11:16:38.032 show PID 80110 waiting on PID 80359 holding
+  ShareUpdateExclusiveLock on orders__shadow. The tenth attempt worked.
+- Swap 3 had ten 55P03 errors during cleanup after verification. PID
+  79285 needed AccessExclusiveLock on the promoted orders for DROP.
+  Samples from 11:19:26.541 to 11:19:35.544 identify PID 81019 holding
+  ShareUpdateExclusiveLock. Autovacuum finished at 11:19:37.105.
+  Rechecked phase swapped, live OID 111283, retired OID 111269, bigint,
+  contents and all 7,301 receipts before retrying cleanup. We then added
+  one extra bounded round of cleanup retries after rollback and saved
+  elapsed time through verification. The six timings predate that change.
+  In `runs/probe_cleanup_f17599446b44`, a 9.7 s reader forced ten timeouts.
+  The next attempt removed the scratch schema after the reader committed.
+  The suite passed 251 tests in 35.65 seconds with four optional skips.
+
+### Full migration quiz — passed
+
+1. Why not compute p99 using only responses that finished during ALTER?
+2. How could Swap 3 have a 195 ms response gap and a 306 ms slowest request?
+3. What breaks if we treat a cleanup timeout as proof the swap rolled back and rename the old table back?

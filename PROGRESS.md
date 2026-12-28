@@ -2,7 +2,28 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 4, throttling (Step 2 of the CLI series) — passed.**
+**Week 3, full migration benchmark (Step 3 of the CLI series) — passed.**
+The student explained scheduling bias, the aggregate response gap versus
+individual latency, and why a cleanup timeout cannot undo a committed swap.
+Next, benchmark widening the primary key on fresh 10M copies.
+
+- `python3.13 -m shadowswap.end_to_end` alternated three plain ALTER
+  and three throttled CLI runs on six fresh 10M copies. Same amount
+  widening, four workers and 100 requests/s. See the measured session
+  in `runs/e2e_665afd5d8666/results.json`. Two incomplete pilot sessions
+  are documented separately.
+- Median response gap 7468.91 vs 205.82 ms, p99 7390.65 vs 51.15 ms,
+  operation 7.52 vs 79.86 s (ALTER vs ShadowSwap). All 27 cached-plan
+  errors recovered. No failed requests or mismatches. Independently
+  checked all 38,947 requests and 29,200 write receipts.
+- Autovacuum blocked ANALYZE on swap 2 and cleanup on swap 3. The last
+  trial required manual cleanup after verifying the committed state again.
+  No scratch schemas remain. The seed passed its final check. The runner
+  now saves time through verification and allows one more bounded round
+  of cleanup retries. A 9.7 s reader probe proved it recovered after ten
+  timeouts. 251 tests passed in 35.65 s, four opt-in vacuum tests skipped.
+
+**Week 3, Step 4, throttling (Step 2 of the CLI series) — passed and pushed at 423ebee.**
 The student explained the independent pauses, database signals and
 why to release locks before sleeping.
 
@@ -25,11 +46,6 @@ why to release locks before sleeping.
 - 247 tests passed in 35.23 s. Four opt-in vacuum tests skipped. All
   trial and lab schemas were gone. The original benchmark still had
   10M rows, correct values, integer types and its original sequence value.
-- Next, alternate plain ALTER and full throttled migration
-  three times each in one session on six fresh disposable 10M copies.
-  Widen amount from integer to bigint at 100 requests/s, four workers.
-  Record longest stall, p99, errors including retries, mismatches and
-  total time. Capture blocking PIDs during waits if cleanup stalls again.
 
 **Week 3, Step 3, unified migration CLI — passed and pushed to main at 24f9bf4.**
 The quiz covered
