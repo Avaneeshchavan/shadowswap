@@ -997,3 +997,42 @@ Compare the next sequence candidate with the highest stored key plus one.
 An uncalled sequence can issue its current value. A failed transaction
 would leave a `setval()` change behind. Committing the first rename alone
 would leave the app without an `orders` table if promotion failed.
+
+## Week 3, Step 2 — swap Part 2
+
+**Connection errors.** The failing regression exposed a fake credential
+in a driver exception and traceback locals. Filtering the displayed line
+would still leave the driver's arguments visible. In `shadowswap/db.py`,
+`connect_demo()` raises a fresh error outside the handler with the endpoint
+and exception category. Six failure cases checked the exception chain and
+formatted tracebacks with locals for both connection paths. Real sandbox
+failures also passed the check without printing the reports.
+
+**Late view.** In `tests/test_swap.py`, one session finished `verify()`.
+Another committed a view named `order_ids` on `orders`. The old swap
+succeeded, leaving the view attached to the retired table's OID. In
+`shadowswap/swap.py`, `_check_cutover()` now calls `preflight()` on both
+tables while both exclusive locks are held. Only the recorded mirror
+triggers are allowed on the source. The shadow must have the widened type.
+Compare owner OIDs and refuse a mismatch before moving the sequence.
+
+**Evidence.** All 13 changes were tested with both serial and identity.
+They covered views, incoming and outgoing foreign keys, grants, an extra
+trigger, row security, column drift and different owners. Every refusal
+kept the original OIDs and run. The next generated ID was 2 and its row
+reached the mirror. On success a separate session saw both exclusive
+locks in `pg_locks` during both preflight calls. The owner stayed the same.
+The default suite passed 213 tests in 23.56 seconds and skipped the two
+opt-in autovacuum probes.
+
+### Swap Part 2 quiz — passed
+
+1. A view is created on orders after verification. Which table would it read after an unchecked swap, and why?
+2. Why not repeat preflight immediately before asking for the exclusive locks?
+3. What breaks if the shadow belongs to a different role and we promote it anyway?
+
+Views follow the original OID to `orders__old`. A dependency can appear
+between the last check and lock acquisition. Changing owners can remove
+the original role's ability to alter the table. Some privileges are
+separate. PostgreSQL allows [TRUNCATE and grant options](https://www.postgresql.org/docs/16/sql-grant.html)
+to be granted to other roles.

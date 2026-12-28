@@ -206,3 +206,68 @@ def test_refuse_a_second_identity_instead_of_resetting_it(orders):
         create_shadow(owner, "swap_test", "orders", "amount")
     assert app.execute("SELECT to_regclass('orders__shadow')").fetchone() == (None,)
     assert app.execute("INSERT INTO orders(amount) VALUES (10) RETURNING receipt").fetchone() == (2,)
+
+
+@pytest.mark.parametrize("change, reason", [
+    ("CREATE VIEW order_ids AS SELECT id FROM orders", "dependent view"),
+    ("CREATE TABLE payments (order_id integer REFERENCES orders(id))", "referenced by a foreign key"),
+    ("CREATE TABLE customers (id integer PRIMARY KEY);"
+     "INSERT INTO customers VALUES (1), (2);"
+     "ALTER TABLE orders ADD FOREIGN KEY (id) REFERENCES customers(id)", "outgoing foreign key"),
+    ("GRANT SELECT ON orders TO PUBLIC", "nondefault table privileges"),
+    ("GRANT SELECT (amount) ON orders TO PUBLIC", "nondefault column privileges"),
+    ("GRANT USAGE ON SEQUENCE orders_id_seq TO PUBLIC", "nondefault privileges"),
+    ("CREATE TRIGGER skip_noop BEFORE UPDATE ON orders FOR EACH ROW "
+     "EXECUTE FUNCTION suppress_redundant_updates_trigger()", "user-defined trigger"),
+    ("ALTER TABLE orders ENABLE ROW LEVEL SECURITY", "row-level security"),
+    ("ALTER TABLE orders ADD COLUMN note text", "shadow columns"),
+    ("ALTER TABLE orders OWNER TO pg_database_owner", "owner"),
+    ("ALTER TABLE orders__shadow OWNER TO pg_database_owner", "owner"),
+    ("GRANT SELECT ON orders__shadow TO PUBLIC", "nondefault table privileges"),
+    ("CREATE VIEW copied_ids AS SELECT id FROM orders__shadow", "dependent view"),
+])
+def test_swap_rechecks_after_verification(orders, monkeypatch, change, reason):
+    app, owner, _ = orders
+    assert insert(app) == 1
+    run = copy_orders(owner, "amount")
+    verify = swap.verify
+
+    def verify_then_change(conn, current):
+        report = verify(conn, current)
+        # A separate session commits the change in the gap before cutover.
+        app.execute(change)
+        return report
+
+    monkeypatch.setattr(swap, "verify", verify_then_change)
+    with pytest.raises(ValueError, match=reason):
+        swap.swap(owner, run)
+
+    assert load_run(app, run.schema, run.table) == run
+    assert app.execute("""
+        SELECT 'orders'::regclass::oid, 'orders__shadow'::regclass::oid, to_regclass('orders__old')
+    """).fetchone() == (run.source_oid, run.shadow_oid, None)
+    assert insert(app) == 2
+    assert app.execute("SELECT amount FROM orders__shadow WHERE id = 2").fetchone() == (10,)
+
+
+def test_final_checks_hold_both_locks_and_preserve_owner(orders, monkeypatch):
+    app, owner, _ = orders
+    run = copy_orders(owner, "id")
+    table_owner = "SELECT relowner FROM pg_class WHERE oid = 'orders'::regclass"
+    original = app.execute(table_owner).fetchone()
+    preflight = swap.preflight
+    checked = []
+
+    def observe(conn, schema, table, column, **kwargs):
+        locks = app.execute("""
+            SELECT relation FROM pg_locks WHERE pid = %s AND locktype = 'relation'
+              AND mode = 'AccessExclusiveLock' AND granted
+        """, (conn.info.backend_pid,))
+        assert {run.source_oid, run.shadow_oid} <= {oid for oid, in locks}
+        checked.append(table)
+        return preflight(conn, schema, table, column, **kwargs)
+
+    monkeypatch.setattr(swap, "preflight", observe)
+    swap.swap(owner, run)
+    assert checked == [run.table, run.shadow]
+    assert app.execute(table_owner).fetchone() == original

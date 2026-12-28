@@ -1,3 +1,9 @@
+import traceback
+from pathlib import Path
+
+import psycopg
+import pytest
+
 from shadowswap.db import connect_demo
 
 
@@ -12,3 +18,24 @@ def test_demo_database_can_store_and_read_an_integer():
 
         row = conn.execute("SELECT amount FROM connection_check").fetchone()
         assert row == (500,)
+
+
+@pytest.mark.parametrize("benchmark", [False, True])
+@pytest.mark.parametrize("failure", [psycopg.OperationalError, ValueError, OSError])
+def test_failed_connection_keeps_password_out_of_errors_and_frames(monkeypatch, benchmark, failure):
+    def fake_password(path):
+        return "fake-credential-123"
+
+    def fail(**kwargs):
+        raise failure(f"cannot connect with password={kwargs['password']}")
+
+    monkeypatch.setattr(Path, "read_text", fake_password)
+    monkeypatch.setattr(psycopg, "connect", fail)
+    with pytest.raises(psycopg.OperationalError) as caught:
+        connect_demo(benchmark=benchmark)
+
+    error = caught.value
+    report = traceback.TracebackException.from_exception(error, capture_locals=True)
+    assert fake_password(None) not in "".join(report.format())
+    assert error.__context__ is None and error.__cause__ is None
+    assert "127.0.0.1:55432" in str(error)

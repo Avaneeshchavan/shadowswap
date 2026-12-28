@@ -19,7 +19,8 @@ plugins when used. Delegate only useful independent checks. Keep changes
 scoped. Ask before installing anything or adding a dependency. Use free local
 tools, Python 3.12+, psycopg 3, PostgreSQL 16+ in Docker, pytest and FastAPI.
 Commit each passed lesson with its tests and notes. Keep unpassed lessons
-uncommitted. Never commit passwords or generated logs. The initial public
+uncommitted. Keep passwords out of connection errors and tracebacks.
+Never commit passwords or generated logs. The initial public
 GitHub publication is approved. Ask before other external publication.
 
 ## Safety rules for the migration
@@ -50,7 +51,8 @@ GitHub publication is approved. Ask before other external publication.
   make widening an integer ID to bigint the main demo. Test sequence
   ownership, next values and crossing the old integer limit.
 - Refuse foreign keys in either direction, dependent views, existing triggers,
-  unsupported grants and row-level security. Estimate disk needs. Stop on
+  unsupported grants and row-level security. Repeat safety checks under
+  both swap locks. Preserve the owner or refuse. Estimate disk needs. Stop on
   known shortage and ask for confirmation when free space is unknown.
 - Leave automatic prepared statements on in the load generator. Record
   errors and confirmed writes separately. Test client behavior after swap.

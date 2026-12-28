@@ -3,9 +3,31 @@
 from psycopg import sql
 
 from shadowswap.guard import LOCK_NAMESPACE, MigrationInProgress
+from shadowswap.preflight import preflight
 from shadowswap.state import Run, change_phase, load_run, verify_tables
-from shadowswap.triggers import drop_mirror, guarded_change, verify_mirror
+from shadowswap.triggers import drop_mirror, guarded_change, mirror_columns, verify_mirror
 from shadowswap.verify import verify
+
+
+def _check_cutover(conn, run, source, shadow):
+    """Both tables are locked. Recheck the catalog before changing either one."""
+    if load_run(conn, run.schema, run.table, run.run_id) != run:
+        raise ValueError("Migration state changed before swap")
+    verify_tables(conn, run)
+    verify_mirror(conn, run)
+    live_key = preflight(conn, run.schema, run.table, run.column,
+                         mirror_trigger_oids=[oid for oid, _ in run.objects])
+    shadow_key = preflight(conn, run.schema, run.shadow, run.column, widened=True)
+    if live_key != run.key or shadow_key != run.key:
+        raise ValueError("Primary key changed before swap")
+    mirror_columns(conn, source, shadow, run.column, run.key, require_empty=False)
+    (same_owner,) = conn.execute("""
+        SELECT live.relowner = shadow.relowner
+        FROM pg_class live, pg_class shadow
+        WHERE live.oid = %s AND shadow.oid = %s
+    """, (run.source_oid, run.shadow_oid)).fetchone()
+    if not same_owner:
+        raise ValueError("Source and shadow have different owners. Refusing to change table owner.")
 
 
 def _handoff_id(conn, run, source, shadow):
@@ -144,10 +166,7 @@ def swap(conn, run: Run):
 
     def cutover():
         conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(shadow))
-        if load_run(conn, run.schema, run.table, run.run_id) != run:
-            raise ValueError("Migration state changed before swap")
-        verify_tables(conn, run)
-        verify_mirror(conn, run)
+        _check_cutover(conn, run, source, shadow)
         (guarded,) = conn.execute(
             "SELECT pg_try_advisory_xact_lock(%s, %s::oid::integer)",
             (LOCK_NAMESPACE, run.shadow_oid),

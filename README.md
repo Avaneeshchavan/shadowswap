@@ -8,7 +8,9 @@ short table swap.
 **In progress.** The local demo can mirror writes, backfill the shadow
 in batches and verify every row while the app runs. The experimental
 swap is restricted to disposable tables in the `swap_test` schema.
-It has no CLI. Final safety checks and crash tests are still pending.
+It has no CLI. It repeats dependency checks on both locked tables and
+refuses different owners. Waiting writers, crashes and the final lock
+timeout still need testing.
 
 ## v1 limits
 
