@@ -1,5 +1,9 @@
 # Source from zsh at the project root. See docs/TRY_CLI.md.
 # Only the randomly named local schema and the two disposable tables belong to this lab.
+if [[ -v SHADOWSWAP_DSN ]]; then
+    echo "Unset SHADOWSWAP_DSN before using the local Compose lab." >&2
+    return 1
+fi
 lab="cli_lab_$(python3.13 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
 lab_logs=$(mktemp -d) || return 1
 shadowswap_lab_sql() {

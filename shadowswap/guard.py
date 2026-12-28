@@ -14,10 +14,10 @@ class MigrationInProgress(RuntimeError):
 
 
 @contextmanager
-def migration_guard(schema: str, table: str) -> Iterator[psycopg.Connection]:
+def migration_guard(schema: str, table: str, *, connect=connect_demo) -> Iterator[psycopg.Connection]:
     """Use the yielded session for the run. Closing it releases the guard."""
     # PostgreSQL lets a session reacquire its own lock. Give each run a fresh session.
-    with connect_demo() as conn:
+    with connect() as conn:
         conn.autocommit = True
         row = conn.execute(
             """

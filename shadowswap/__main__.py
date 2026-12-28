@@ -1,12 +1,13 @@
 """Widen one integer column to bigint in the local PostgreSQL database."""
 
 import argparse
+import os
 from uuid import UUID
 
 import psycopg
 
 from shadowswap.backfill import backfill
-from shadowswap.db import connect_demo
+from shadowswap.db import connect_target
 from shadowswap.guard import MigrationInProgress, migration_guard
 from shadowswap.recovery import abort, resume
 from shadowswap.shadow import create_shadow
@@ -48,9 +49,10 @@ def show(run):
 
 
 def migrate(args):
-    with migration_guard(args.schema, args.table) as owner:
+    with migration_guard(args.schema, args.table, connect=connect_target) as owner:
         if args.action == "run":
-            create_shadow(owner, args.schema, args.table, args.column)
+            create_shadow(owner, args.schema, args.table, args.column,
+                          demo_volume="SHADOWSWAP_DSN" not in os.environ)
             run = load_run(owner, args.schema, args.table)
             show(run)
         else:
@@ -76,7 +78,7 @@ def main():
     args = parse_args()
     try:
         if args.action == "status":
-            with connect_demo() as conn:
+            with connect_target() as conn:
                 if args.run_id:
                     show(load_run(conn, args.schema, args.table, args.run_id))
                 else:

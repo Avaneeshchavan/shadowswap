@@ -2,6 +2,27 @@
 
 ## Week 4 handoff
 
+**Before Step 4, database selection — passed.** The quiz covered wrong
+targets, keeping demo workers isolated and checking free space separately.
+
+- Step 3 pushed as 4c844b1. The recovery test fix in 789a3f6 passed on
+  [main](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52315849612).
+  Removed the temporary CI branch and confirmed the remote refs.
+- The migration CLI reads `SHADOWSWAP_DSN`. Unset selects Compose.
+  Invalid or blank settings fail without fallback. Custom targets use
+  the existing unknown-space confirmation. Demo and benchmark workers
+  stay on their own database.
+- Reinstalled the wheel outside the checkout. Tested all four commands
+  with a separate PostgreSQL 16.15 container and database shop_test.
+  Five matching rows, next bigint ID 6. Wrong password and declined
+  space confirmation failed safely. Removed both disposable projects.
+- Local suite with these changes passed 259 tests, four optional skips
+  in 51.67 s. One pytest warning about anyio imported before assertion
+  rewriting. The new connection changes have only been tested locally.
+- Next, Step 4 is the README with quick start, diagram, both
+  10M comparisons including worst runs, a demo video slot, honest
+  limits including no production testing, and an MIT license.
+
 **Step 3, packaging and GitHub Actions — passed.** The quiz covered
 install isolation, project files and the limits of checking CLI help.
 A separate CI snapshot at 23600a9 on
@@ -13,8 +34,6 @@ A separate CI snapshot at 23600a9 on
 - PostgreSQL 16 on GitHub Actions, 255 passed and four opt-in vacuum
   tests skipped per job. Python 3.12 took 38.03 s and 3.13 took 45.38 s
   for pytest. No new open bugs.
-- Next, check the installed CLI against a second local database.
-  Quiz on connection selection before Step 4 (README and MIT license).
 
 **Step 2, one-command demo — passed and pushed as d68020f.** The quiz
 covered committed checkpoints, killing just the copier, and checking

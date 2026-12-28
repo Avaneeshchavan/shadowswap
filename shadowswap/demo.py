@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import HTTPException, Request
 
 from shadowswap import baseline, dashboard
-from shadowswap.db import connect_demo
+from shadowswap.db import connect_demo, demo_env
 from shadowswap.end_to_end import verify_identity
 from shadowswap.load import run_load
 from shadowswap.seed import seed_orders
@@ -104,7 +104,7 @@ def migrate(demo, admin, automatic):
     with (demo.folder / "cli.log").open("x") as log:
         while True:
             args = [*cli, *command, "--throttle", "--batch-size", "20"]
-            child = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
+            child = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, env=demo_env())
             try:
                 for line in child.stdout:
                     print(line, end="", file=log, flush=True)

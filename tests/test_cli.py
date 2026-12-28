@@ -1,17 +1,29 @@
+import os
 import subprocess
 import sys
+from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 
-from shadowswap.db import connect_demo
+from shadowswap.db import connect_demo, project_dir
 from shadowswap.seed import seed_orders
 from shadowswap.state import load_run
 
 
+@pytest.mark.parametrize("target", ["invalid-private-connection-value", "  "])
+def test_bad_target_fails_privately_without_using_demo(monkeypatch, target):
+    monkeypatch.setenv("SHADOWSWAP_DSN", target)
+    monkeypatch.setenv("SHADOWSWAP_DEMO_PORT", "1")
+    error = cli("status", success=False)
+    assert error.strip() == "Cannot connect using SHADOWSWAP_DSN."
+
+
 @pytest.fixture
-def orders():
+def orders(monkeypatch):
+    # CLI subprocesses must use the same disposable database as this fixture.
+    monkeypatch.delenv("SHADOWSWAP_DSN", raising=False)
     with connect_demo() as app:
         app.autocommit = True
         with app.transaction():
@@ -32,6 +44,22 @@ def cli(action, *args, success=True):
     assert (result.returncode == 0) == success, (result.stdout, result.stderr)
     assert "Traceback" not in result.stderr
     return result.stdout if success else result.stderr
+
+
+def test_target_uses_its_own_connection_and_requires_space_confirmation(orders, monkeypatch):
+    secret = Path(os.environ.get("SHADOWSWAP_DEMO_SECRET", project_dir() / ".postgres-password"))
+    monkeypatch.setenv("PGPASSWORD", secret.read_text().strip())
+    monkeypatch.setenv("SHADOWSWAP_DSN",
+                       f"postgresql://postgres@127.0.0.1:{orders.info.port}/shadowswap")
+    monkeypatch.setenv("SHADOWSWAP_DEMO_PORT", "1")
+    refused = subprocess.run(
+        [sys.executable, "-m", "shadowswap", "run", "cli_test", "orders", "id"],
+        input="", text=True, capture_output=True, timeout=20,
+    )
+    assert refused.returncode and "not confirmed" in refused.stderr
+    assert orders.execute("SELECT to_regclass('orders__shadow')").fetchone() == (None,)
+    assert "phase=swapped" in cli("run", "id")
+    assert "last_key=5" in cli("status")
 
 
 def test_run_widens_id_and_reports_one_completed_run(orders):

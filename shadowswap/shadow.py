@@ -33,7 +33,8 @@ def _detach_serial_default(conn, source, shadow, key):
         ))
 
 
-def create_shadow(conn: psycopg.Connection, schema: str, table: str, column: str) -> str:
+def create_shadow(conn: psycopg.Connection, schema: str, table: str, column: str,
+                  *, demo_volume: bool = True) -> str:
     """Create an empty copy on the migration session and widen its target column."""
     if not conn.autocommit or conn.info.transaction_status != pq.TransactionStatus.IDLE:
         raise ValueError("Create the shadow outside any existing transaction")
@@ -43,7 +44,7 @@ def create_shadow(conn: psycopg.Connection, schema: str, table: str, column: str
     source = sql.Identifier(schema, table)
     shadow = sql.Identifier(schema, name)
     estimate = estimate_extra_bytes(conn, schema, table, column)
-    check_space(estimate, demo_free_bytes())
+    check_space(estimate, demo_free_bytes() if demo_volume else None)
 
     def attempt():
         with conn.transaction():

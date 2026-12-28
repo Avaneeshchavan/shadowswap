@@ -1637,3 +1637,40 @@ backend PID to leave pg_stat_activity before checking recovery.
 1. Why not test the package only with an editable install inside the checkout?
 2. What breaks if the installed CLI looks for the password and Compose file under `site-packages`?
 3. What did the five-row migration and the next insert prove beyond a successful `shadowswap --help`?
+
+The recovery test fix passed [main CI](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52315849612)
+at 789a3f6. Python 3.12 took 37.33 s and 3.13 took 50.43 s for pytest,
+each with 255 passed and four optional skips.
+
+## Week 4, before Step 4 — choosing the migration database
+
+The original installed command ignored a custom target and tried the
+demo password file. The first regression test reproduced this.
+`db.connect_target()` now uses `SHADOWSWAP_DSN` for status and for the
+guarded session shared by run, resume and abort. Unset selects the demo.
+Blank or invalid values fail. A connection failure discards the driver's
+exception before raising a generic error, keeping connection details
+out of errors and traceback locals.
+
+The demo and benchmark strip the override when launching their CLI
+workers. For custom targets, `shadow.create_shadow()` estimates bytes
+from the selected database and requires confirmation because the demo
+volume cannot establish free space on another server.
+
+The reinstalled command ran outside the checkout against shop_test on
+a second local PostgreSQL 16.15 server. A wrong password produced a
+generic failure. Declining the space check left no shadow. After
+confirmation, all five rows matched and the next ID was bigint 6.
+Status and resume confirmed the committed swap. Abort refused it.
+The separate shadowswap database on that server had no orders table.
+The local suite passed 259 tests with four optional skips in 51.67 s.
+
+### Database selection quiz — passed
+
+The copier drops the custom override and inherits the demo's own port
+and password file. The estimate doubles the current relation size,
+including indexes. Actual WAL and temporary space can vary.
+
+1. Why not fall back to the demo database when a supplied connection string fails?
+2. What breaks if the demo seeds its own database but the copier inherits your custom target?
+3. Why does the CLI still need disk-space confirmation after it measures the target table?

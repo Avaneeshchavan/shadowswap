@@ -17,7 +17,7 @@ from psycopg import errors, sql
 
 from shadowswap import baseline
 from shadowswap.baseline import retry_lock
-from shadowswap.db import connect_demo
+from shadowswap.db import connect_demo, demo_env
 from shadowswap.disk import check_space, demo_free_bytes, estimate_extra_bytes
 from shadowswap.load import prepare_receipts
 from shadowswap.state import run_history
@@ -150,7 +150,8 @@ def trial(admin, folder, method, column):
             baseline.wait_until(origin + baseline.BEFORE * baseline.SECOND)
             while True:
                 start = monotonic_ns()
-                result = subprocess.run(command, stdout=log, stderr=subprocess.PIPE, text=True)
+                result = subprocess.run(command, stdout=log, stderr=subprocess.PIPE, text=True,
+                                        env=demo_env())
                 end = monotonic_ns()
                 attempts.append((start - origin, end - origin))
                 print(result.stderr, file=log, end="", flush=True)
