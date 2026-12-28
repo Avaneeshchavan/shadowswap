@@ -88,6 +88,10 @@ to this project's local Compose database. For example, given a fresh
 disposable table named `scratch.orders` with an integer primary key `id`,
 these commands widen the key and show the saved result.
 
+[Try the crash and recovery walkthrough](docs/TRY_CLI.md) to create two
+disposable tables, inspect progress, kill just the copier halfway, resume
+one run and abort the other.
+
 ```sh
 python3 -m shadowswap run scratch orders id --batch-size 5000
 python3 -m shadowswap status scratch orders
@@ -99,6 +103,23 @@ and dependencies, creates the shadow, installs the mirror, copies in
 committed batches, analyzes, verifies and swaps. A successful swap leaves
 the original at `orders__old` with writes blocked. Keep it for recovery.
 Use fresh migration metadata that supports the `swapped` phase.
+
+### Optional backfill throttling
+
+Add `--throttle` to `run` or `resume`. The setting applies to that
+invocation. By default the copier starts the next batch immediately.
+
+The CLI times each batch through commit. A batch taking at most 20 ms
+needs no pause. Above that, the copier sleeps for the excess time, up
+to 100 ms. A batch that needed a lock or deadlock retry requests the
+full 100 ms before continuing. For example, a 50 ms batch yields a
+30 ms pause. The checkpoint is durable and row locks are released
+before the pause. The session guard still excludes other migrations.
+
+This is a local heuristic for 5,000-row batches. Slow I/O, waiting on
+locks and a busy host can all extend batch time. It cannot determine
+the cause or guarantee a latency target. App request logs are used only
+to evaluate the result.
 
 ### Inspect or recover an interrupted run
 
@@ -220,12 +241,17 @@ With the same untouched 10M-row seed, run one trial in a fresh schema.
 
 ```sh
 python3 -m shadowswap.backfill_trial
+python3 -m shadowswap.backfill_trial --throttle
 ```
 
 The runner installs the mirror, starts the same four-client workload and
 waits 10 seconds before copying batches of 5,000 rows. Traffic continues
 for 10 seconds after backfill. The timer includes batch commits and
 retries. Setup, final checks and cleanup happen outside that timer.
+Each command uses a separate copy. The report's `p99_during_ms` uses
+nearest rank over requests scheduled during copying. It includes time
+waiting for a worker, even if the response arrived after copying ended.
+`requested_pause_ms` sums planned sleeps. Actual elapsed time can differ.
 
 After traffic drains, the runner checks client confirmations against
 database receipts and compares every ID and amount in both tables. A

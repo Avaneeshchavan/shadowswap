@@ -40,6 +40,8 @@ GitHub publication is approved. Ask before other external publication.
   primary-key batches. Lock source rows during each batch. Ignore conflicts
   only on the primary key. Test concurrent deletes and newer values. Save
   progress in the batch transaction. Guard key changes and TRUNCATE.
+- Throttle from database or batch signals. Use app request latency only
+  for measurement. Pause between committed batches with row locks released.
 - Compare all rows at a consistent snapshot. Keep triggers active until the
   short atomic swap. Test waiting writes, long blockers, kill and resume at
   each stage, and safe abort before swap. Never undo a committed swap by

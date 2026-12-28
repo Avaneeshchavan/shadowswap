@@ -6,7 +6,7 @@ from time import monotonic, sleep
 import pytest
 from psycopg import errors, pq
 
-from shadowswap.backfill import backfill, copy_batch
+from shadowswap.backfill import backfill, copy_batch, throttle_pause_ms
 from shadowswap.db import connect_demo
 from shadowswap.guard import migration_guard
 from shadowswap.shadow import create_shadow
@@ -307,3 +307,59 @@ def test_control_matches_original_window_and_load():
     assert control_window(report) == (1001, 3027)
     with pytest.raises(ValueError, match="workload"):
         control_window(dict(report, rate=200))
+
+
+def test_throttle_pauses_after_commit_with_locks_released(migration, monkeypatch):
+    app, _, owner, run = migration
+    ticks = iter([0, 0.050, 1, 1.010, 2, 2.500])
+    pauses = []
+
+    def pause(seconds):
+        assert owner.info.transaction_status == pq.TransactionStatus.IDLE
+        assert load_run(app, run.schema, run.table).last_key == 1
+        app.execute("SET lock_timeout = '100ms'")
+        app.execute("UPDATE orders SET amount = 777 WHERE id = 1")
+        pauses.append(seconds)
+
+    monkeypatch.setattr("shadowswap.backfill.monotonic", lambda: next(ticks))
+    monkeypatch.setattr("shadowswap.backfill.sleep", pause)
+    batches = list(backfill(owner, run, 1, throttle=True))
+    assert pauses == pytest.approx([0.030])
+    assert [b.pause_ms for b in batches] == pytest.approx([30, 0, 0])
+    assert app.execute("SELECT amount FROM orders__shadow WHERE id = 1").fetchone() == (777,)
+
+
+@pytest.mark.parametrize("duration,retries,pause", [
+    (12, 0, 0), (20, 0, 0), (50, 0, 30), (2000, 0, 100), (12, 1, 100),
+])
+def test_throttle_uses_only_batch_duration_and_retries(duration, retries, pause):
+    assert throttle_pause_ms(duration, retries) == pause
+
+
+def test_default_does_not_throttle_slow_batches(migration, monkeypatch):
+    _, _, owner, run = migration
+    ticks = iter([0, 2, 3, 5])
+    monkeypatch.setattr("shadowswap.backfill.monotonic", lambda: next(ticks))
+    monkeypatch.setattr("shadowswap.backfill.sleep", lambda _: pytest.fail("unexpected pause"))
+    assert [b.pause_ms for b in backfill(owner, run, 2)] == [0, 0]
+
+
+def test_p99_uses_scheduled_arrivals_and_includes_queue_time(migration, monkeypatch, tmp_path):
+    import json
+
+    from shadowswap.backfill_trial import measure
+
+    def traffic(owner, clients, schema, output, timing, *, operation):
+        # The outliers at 0 and 101 belong to warmup and cooldown.
+        timing.append((1, 101))
+        for i in range(102):
+            latency = i if 1 <= i <= 100 else 999
+            print(json.dumps(dict(op=i + 1, scheduled_ns=i, queued_ns=i, finished_ns=i + latency * 1_000_000,
+                                  latency_ms=latency, service_ms=1, status="ok")), file=output)
+        return 102
+
+    monkeypatch.setattr("shadowswap.baseline.traffic", traffic)
+    _, _, owner, run = migration
+    _, report = measure(owner, run, tmp_path, "SET search_path TO batch_test", window=(1, 101))
+    assert report["p99_during_ms"] == 99
+    assert report["slowest_during"]["latency_ms"] == 100

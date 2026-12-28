@@ -2,11 +2,16 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from time import monotonic, sleep
 
 from psycopg import sql
 
 from shadowswap.state import Run, load_run, save_progress, verify_tables
 from shadowswap.triggers import guarded_change, mirror_columns, verify_mirror
+
+
+TARGET_MS = 20
+MAX_PAUSE_MS = 100
 
 
 @dataclass(frozen=True)
@@ -16,6 +21,14 @@ class Batch:
     scanned: int
     inserted: int
     retries: int
+    pause_ms: float = 0
+
+
+def throttle_pause_ms(elapsed_ms, retries):
+    """Give other sessions a turn after a slow or contended batch."""
+    if retries:
+        return MAX_PAUSE_MS
+    return min(MAX_PAUSE_MS, max(0, elapsed_ms - TARGET_MS))
 
 
 def copy_batch(conn, run: Run, batch_size: int, *, through_key: int | None = None) -> Batch:
@@ -70,15 +83,22 @@ def copy_batch(conn, run: Run, batch_size: int, *, through_key: int | None = Non
     return guarded_change(conn, source, sql.SQL("ROW SHARE"), attempt, retry_deadlocks=True)
 
 
-def backfill(conn, run: Run, batch_size: int = 5000) -> Iterator[Batch]:
+def backfill(conn, run: Run, batch_size: int = 5000, *, throttle=False) -> Iterator[Batch]:
     """Yield each committed batch. Resume from the saved key on a fresh invocation."""
     upper = None
     while True:
+        start = monotonic()
         batch = copy_batch(conn, run, batch_size, through_key=upper)
+        elapsed_ms = (monotonic() - start) * 1000
         if not batch.scanned:
             return
-        yield batch
         upper = batch.through_key
-        if batch.scanned < batch_size or batch.last_key == upper:
+        done = batch.scanned < batch_size or batch.last_key == upper
+        if throttle and not done:
+            batch = replace(batch, pause_ms=throttle_pause_ms(elapsed_ms, batch.retries))
+        yield batch
+        if done:
             return
+        if batch.pause_ms:
+            sleep(batch.pause_ms / 1000)
         run = replace(run, last_key=batch.last_key)

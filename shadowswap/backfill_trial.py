@@ -3,6 +3,7 @@
 import argparse
 import json
 from contextlib import ExitStack
+from math import ceil
 from pathlib import Path
 from time import monotonic_ns
 from uuid import uuid4
@@ -47,7 +48,7 @@ def control_window(report):
     return start, end
 
 
-def measure(owner, run, folder, search, window=None):
+def measure(owner, run, folder, search, window=None, *, throttle=False):
     batches = []
     timing = []
 
@@ -58,7 +59,7 @@ def measure(owner, run, folder, search, window=None):
             return origin + window[1]
         baseline.wait_until(origin + baseline.BEFORE * baseline.SECOND)
         start = monotonic_ns()
-        for batch in backfill(conn, run, BATCH_SIZE):
+        for batch in backfill(conn, run, BATCH_SIZE, throttle=throttle):
             batches.append(batch)
             if len(batches) % 500 == 0:
                 print(f"Committed {len(batches):,} batches through ID {batch.last_key:,}", flush=True)
@@ -83,10 +84,12 @@ def measure(owner, run, folder, search, window=None):
     report = baseline.summarize(events, start, end, operation=kind)
     if any(set(report[k]) != {"before", "during", "after"} for k in ("scheduled", "queued")):
         raise ValueError("Traffic did not span the measurement. Retaining trial.")
+    during = [e for e in events if start <= e["scheduled_ns"] < end]
+    latencies = sorted(e["latency_ms"] for e in during)
     report.update(
         rate=baseline.RATE, workers=len(clients),
-        slowest_during=max((e for e in events if start <= e["scheduled_ns"] < end),
-                           key=lambda e: e["latency_ms"]),
+        slowest_during=max(during, key=lambda e: e["latency_ms"]),
+        p99_during_ms=latencies[ceil(0.99 * len(latencies)) - 1],
     )
     if window:
         return events, report
@@ -95,6 +98,8 @@ def measure(owner, run, folder, search, window=None):
     seconds = (end - start) / baseline.SECOND
     report.update(
         batch_size=BATCH_SIZE, batches=len(batches),
+        throttle=throttle, pauses=sum(b.pause_ms > 0 for b in batches),
+        requested_pause_ms=sum(b.pause_ms for b in batches),
         retries=sum(b.retries for b in batches), scanned=scanned, inserted=inserted,
         scanned_per_second=scanned / seconds, inserted_per_second=inserted / seconds,
         last_key=batches[-1].last_key, through_key=batches[0].through_key,
@@ -104,8 +109,10 @@ def measure(owner, run, folder, search, window=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--control-for", type=Path, metavar="RESULTS_JSON",
-                        help="repeat the schedule on another mirrored copy without backfill")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--control-for", type=Path, metavar="RESULTS_JSON",
+                      help="repeat the schedule on another mirrored copy without backfill")
+    mode.add_argument("--throttle", action="store_true", help="enable batch-based throttling")
     args = parser.parse_args()
     reference = json.loads(args.control_for.read_text()) if args.control_for else None
     window = control_window(reference) if reference is not None else None
@@ -130,10 +137,12 @@ def main():
             create_shadow(owner, name, "orders", "amount")
             run = resume(owner, load_run(owner, name, "orders"))
             print(f"Scheduling {baseline.RATE} requests/s with triggers active", flush=True)
-            events, result = measure(owner, run, folder, search, window)
+            events, result = measure(owner, run, folder, search, window, throttle=args.throttle)
             result.update(run=name, postgres=admin.info.parameter_status("server_version"),
                           source_before=before)
             baseline.save(folder / "results.json", result)
+            print(f"App p99 during {('control' if window else 'copy')}: "
+                  f"{result['p99_during_ms']:.2f} ms", flush=True)
             print("Traffic drained. Checking results.", flush=True)
             result["verified_writes"] = baseline.verify(admin, events, folder / "receipts.csv")
             current = load_run(owner, name, "orders")

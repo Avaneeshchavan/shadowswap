@@ -34,6 +34,8 @@ def parse_args():
     cancel.add_argument("run_id", type=UUID)
     for sub in (start, restart):
         sub.add_argument("--batch-size", type=int, default=5000, help="rows per batch (default 5000)")
+        sub.add_argument("--throttle", action="store_true",
+                         help="pause between batches after slow copies or lock retries")
     args = parser.parse_args()
     if args.action in ("run", "resume") and args.batch_size <= 0:
         parser.error("--batch-size must be positive")
@@ -59,9 +61,10 @@ def migrate(args):
         if run.phase == "swapped":
             return run
 
-        for batch in backfill(owner, run, args.batch_size):
+        for batch in backfill(owner, run, args.batch_size, throttle=args.throttle):
             print(f"Copied batch through last_key={batch.last_key}  "
-                  f"inserted={batch.inserted}  retries={batch.retries}", flush=True)
+                  f"inserted={batch.inserted}  retries={batch.retries}  "
+                  f"pause_ms={batch.pause_ms:.1f}", flush=True)
         # Each batch commits its own checkpoint. Swap requires the current record.
         run = load_run(owner, args.schema, args.table, run.run_id)
         print("Analyzing, verifying and swapping", flush=True)

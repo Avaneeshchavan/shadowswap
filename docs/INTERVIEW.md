@@ -1247,3 +1247,122 @@ Key 2 committed with the copied rows. PostgreSQL kept mirroring updates
 while the CLI was down. The next batch starts above 2. One transaction
 would retain locks and lose all progress on rollback. A checkpoint says
 where scanning stopped. A fresh comparison catches missing or stale rows.
+
+## Week 3, Step 4 — backfill throttling
+
+### Rehearsing recovery
+
+The [zsh walkthrough](TRY_CLI.md) creates two 200,000-row tables in
+one disposable schema. We killed only the Python workers. The first
+stopped at key 103,700. An update to 777 reached the mirror while the
+CLI was down. Resume preserved it and widened amount to bigint. Abort
+on the second table at key 103,900 left all 200,000 rows with integer
+amounts. We dropped the lab afterward.
+
+### Choosing a signal
+
+The copier can time a batch and count its lock retries even when the app
+runs elsewhere. It cannot normally see request latencies. In
+`shadowswap/backfill.py`, `backfill()` measures the time through commit
+using a monotonic clock. Only the opt-in `--throttle` path asks
+`throttle_pause_ms()` how long to sleep before the next batch.
+
+Earlier 5,000-row trials averaged roughly 27 ms per batch. We chose
+20 ms as a starting budget to exercise the controller on this machine.
+Sleep for the excess over 20 ms, capped at 100 ms. A lock timeout or
+deadlock retry requests the full 100 ms. Existing rollback and lock
+retry delays still apply. A quick batch restores full speed immediately.
+The first test failed because no batch timer existed. With a simulated
+50 ms batch it now observes a 30 ms pause, an idle migration transaction,
+the committed checkpoint and a real update that reaches the mirror.
+The session guard stays held. The copier never reads the app log.
+
+### Three paired measurements
+
+PostgreSQL 16.15 in Docker. Each trial copied the 10M seed to a fresh
+schema and widened amount on its shadow. Four workers scheduled 100
+requests/s, with ten seconds on each side of the copy. The same workload
+mix used independently sampled IDs. Settings ran off/on, on/off, off/on.
+The measured phase was backfill, with no swap. For requests scheduled
+during copying, nearest-rank p99 includes waiting for a worker and any
+completion after the window. The full trial time also covers process
+startup, seed copy, setup, warmup, cooldown, verification and cleanup.
+
+| Pair | Throttle | App p99 (ms) | Copy (s) | Full trial (s) | Requested sleep (s) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Off | 193.32 | 61.139 | 106.684 | 0 |
+| 1 | On | 103.62 | 79.965 | 118.298 | 18.112 |
+| 2 | On | 75.50 | 77.657 | 120.141 | 17.095 |
+| 2 | Off | 126.46 | 56.132 | 93.614 | 0 |
+| 3 | Off | 117.55 | 56.341 | 95.449 | 0 |
+| 3 | On | 83.57 | 73.836 | 111.766 | 15.366 |
+
+Median p99 went from 126.46 to 83.57 ms, down 33.9%. Median backfill
+time rose from 56.34 to 77.66 s, up 37.8%. Full-trial medians were
+95.45 and 118.30 s. Across all three runs per setting, wall time totaled
+295.75 s off and 350.21 s on. Each throttled run requested 2,000 pauses
+and no lock retries. The observed slowing came from batch duration alone.
+
+The first attempt at pair 3 stopped during cleanup after the unthrottled
+copy passed verification. Its p99 was 75.29 ms and copy time was 54.61 s.
+The shadow lock timed out during abort. The blocker was not identified.
+We rechecked the 5,594 receipts, both sets of 10M rows and seed, then
+removed that disposable schema. A complete trial time was unavailable.
+We repeated both settings after the session break. Retained evidence
+for the excluded attempt is in `runs/backfill_15486729e18e/`.
+
+Recomputed the six p99s from raw finish minus scheduled timestamps and
+checked 39,373 receipts across 52,511 requests. Of these requests,
+40,505 were scheduled during the measured windows. No errors, missing
+rows, extra rows or differing values. See the local
+`runs/throttle_0e65f3a9ea39/comparison.csv` for trial IDs and totals.
+This small sample on one host does not establish an optimal budget.
+Slow batches can also reflect resource pressure unrelated to app traffic.
+
+The default suite passed 247 tests in 35.23 seconds. Four optional vacuum
+probes skipped. The original 10M seed passed its final check and all
+disposable schemas from these trials and the lab were gone.
+
+### Why cleanup failed on the excluded copy
+
+The final response was at 06:53:16.390 UTC on December 28, 2026.
+All 7,462 requests succeeded. Rebuilding the 5,594 writes from the
+traffic log matched both receipt files exactly, including operation,
+action, ID and amount. The saved comparison found zero mismatches.
+
+The PostgreSQL log shows PID 49011 timed out ten times between
+06:53:20.549 and 06:53:29.522 UTC on this statement alone.
+
+```sql
+LOCK TABLE ONLY "backfill_15486729e18e"."orders__shadow" IN ACCESS EXCLUSIVE MODE
+```
+
+`backfill_trial.main()` calls `recovery.abort()` after verification.
+`guarded_change()` locks the source first. The second lock in
+`_recover()` timed out before removing the mirror or dropping the shadow.
+With a 1 s deadlock timeout each attempt gets 150 ms. `retry_lock()`
+rolls back between attempts, with nine pauses totaling 7.4 s. The
+zero retries in results.json count only copy batches.
+
+The retained server log (`runs/backfill_15486729e18e/cleanup.log`) names
+the waiter only. There was no blocker sample. Current `log_lock_waits`
+is off. We cannot identify the original blocker from these records.
+
+Separate reproduction in `runs/probe_cleanup_e5ef35187a6b/waits.json`:
+a reader selected three shadow rows and left its transaction open.
+Sampling `pg_locks` and `pg_blocking_pids()` captured PID 77677 holding
+AccessShareLock for all ten waits by PID 77679, which also held
+AccessExclusiveLock on the source during each wait. Abort returned
+55P03 after 9.091 s. The run remained in mirroring, an update to amount
+111 reached both tables, and abort succeeded after reader commit. The
+live update survived. Removed the disposable schema.
+
+### Throttling quiz — passed
+
+The 20 ms budget applies afresh to each batch. With more work left
+and no retries, the pauses are 30 ms and zero. A fast batch tells us
+only that this batch finished under budget.
+
+1. A batch commits in 50 ms without retries. How much time does the copier request for its pause, and what happens if the next batch takes 12 ms?
+2. Why not use the app's p99 as the throttle input, and what can batch duration tell us instead?
+3. What breaks if we sleep before committing the batch and releasing its row locks?

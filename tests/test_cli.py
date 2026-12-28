@@ -36,7 +36,8 @@ def cli(action, *args, success=True):
 
 def test_run_widens_id_and_reports_one_completed_run(orders):
     original = orders.execute("SELECT 'orders'::regclass::oid").fetchone()[0]
-    output = cli("run", "id", "--batch-size", 2)
+    output = cli("run", "id", "--batch-size", 2, "--throttle")
+    assert "pause_ms=" in output
     run_id, = orders.execute("SELECT run_id FROM __shadowswap_runs").fetchone()
     saved = load_run(orders, "cli_test", "orders", run_id)
     assert saved.phase == "swapped" and saved.last_key == 5
@@ -146,5 +147,5 @@ def test_resume_rechecks_rows_before_promoting_a_finished_copy(orders):
     assert load_run(orders, "cli_test", "orders") == run
     assert orders.execute("SELECT amount FROM orders WHERE id = 2").fetchone() == (20,)
     orders.execute("UPDATE orders SET amount = 777 WHERE id = 2")
-    assert "swapped" in cli("resume", run.run_id)
+    assert "swapped" in cli("resume", run.run_id, "--throttle")
     assert orders.execute("SELECT amount FROM orders WHERE id = 2").fetchone() == (777,)

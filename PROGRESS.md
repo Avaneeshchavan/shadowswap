@@ -2,7 +2,37 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 3, unified migration CLI — passed.** The quiz covered
+**Week 3, Step 4, throttling (Step 2 of the CLI series) — passed.**
+The student explained the independent pauses, database signals and
+why to release locks before sleeping.
+
+- `--throttle` on run, resume and backfill_trial uses batch duration
+  and retry counts. It sleeps between transactions for time over 20 ms
+  up to 100 ms, or 100 ms after a retried batch. Default off. The
+  copier never consumes app latency. The [walkthrough](docs/TRY_CLI.md)
+  passed both the kill/resume and kill/abort paths on disposable tables.
+- Three completed 10M pairs at 100 requests/s with four workers gave
+  median app p99 of 126.46 ms off and 83.57 ms on. Median copy time
+  was 56.34 vs 77.66 s. Median total trial time was 95.45 vs 118.30 s.
+  These are backfill trials only. All 39,373 confirmed writes matched
+  receipts. No errors or mismatches in the six completed runs.
+- PostgreSQL recorded ten cleanup timeouts on `orders__shadow` in
+  `backfill_15486729e18e`. The historical blocker was not logged.
+  All 5,594 receipts matched again. A three-row reproduction captured
+  all ten waits and verified recovery. See `docs/INTERVIEW.md`.
+  The excluded copy was removed and both settings repeated for pair 3.
+  See `runs/throttle_0e65f3a9ea39/comparison.csv`.
+- 247 tests passed in 35.23 s. Four opt-in vacuum tests skipped. All
+  trial and lab schemas were gone. The original benchmark still had
+  10M rows, correct values, integer types and its original sequence value.
+- Next, alternate plain ALTER and full throttled migration
+  three times each in one session on six fresh disposable 10M copies.
+  Widen amount from integer to bigint at 100 requests/s, four workers.
+  Record longest stall, p99, errors including retries, mismatches and
+  total time. Capture blocking PIDs during waits if cleanup stalls again.
+
+**Week 3, Step 3, unified migration CLI — passed and pushed to main at 24f9bf4.**
+The quiz covered
 atomic checkpoints, independent mirror triggers and why resume verifies
 the rows again before cutover.
 
@@ -22,12 +52,6 @@ the rows again before cutover.
 - All six CLI tests passed in 6.50 s. The default suite passed 239 tests
   in 36.17 s with four opt-in autovacuum probes skipped. Confirmed the
   CLI and swap scratch schemas were gone.
-- Next, throttle from batch or database signals and compare app p99
-  and elapsed time over three runs per setting. Stop for another quiz.
-  Then run three fresh 10M-row
-  disposable copies widening amount at the baseline's 100 requests/s
-  with four workers. Report longest stall, errors, mismatches and total
-  time for each.
 
 **Week 3, Step 2, swap Part 4 — passed and pushed to main at 8d7f6c9.**
 The follow-up explained why
