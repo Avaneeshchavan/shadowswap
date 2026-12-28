@@ -1554,3 +1554,42 @@ before the first confirmed write on the promoted table.
 1. Why not accept the migration after checking only that the ID column and sequence both say bigint?
 2. What breaks if the original sequence issued ID 500, that row was deleted, and the promoted sequence restarts at MAX(id) + 1 when MAX(id) is 499?
 3. How can we tell whether Swap 2's 638 ms p99 spike came from the final rename, and what remains unknown?
+
+## Week 4, Step 2 — one-command crash demo
+
+`./demo` creates a private Python environment, then `demo.database()`
+starts a randomly named Compose project with a temporary password and a
+loopback port assigned by Docker. This keeps the regular database, seed
+and credentials separate even when another checkout is already running.
+The demo uses 50,000 rows, four workers and small 20-row batches for
+visibility. This workload has no fixed arrival rate. Use the benchmark
+runner for performance comparisons.
+
+`Demo` pins the graph to this run's traffic file. The controller sends
+a kill signal only to the CLI child after a committed batch. The app and
+PostgreSQL keep running. `demo.migrate()` reads the saved key and UUID
+from PostgreSQL, then invokes the real resume command. A printed progress
+line can lag the last committed key. Killing the demo controller itself
+is outside this exercise. Ctrl+C ends the demo and tears down its database.
+
+On a clean checkout with the pending demo files applied, the command
+created its venv without a password file or preexisting logs. Using
+the graph buttons, the copier stopped at key 35,900. Another 2,437
+writes committed before resume. The same UUID reached swapped.
+`baseline.verify()` checked receipts and final contents and
+`verify_identity()` crossed the old integer ceiling. All 8,473 writes
+matched. Four cached-plan errors recovered. A second uninterrupted run
+verified 5,317 writes with five recovered errors. Both runs had zero
+mismatches.
+
+The automated 2,000-row regression in `runs/demo_df0ee74a6753/`
+stopped at 1,000, counted 869 writes while stopped and verified 2,492
+writes. Four errors recovered. Confirmed all four test projects were
+removed and the original 10M seed still passed. The suite passed 255
+tests with four optional skips in 51.04 s.
+
+### Week 4 Step 2 quiz — pending
+
+1. Why not use the last checkpoint displayed in the browser as the resume cursor?
+2. What breaks if the kill button stops the entire Compose project instead of only the migration child?
+3. The graph showed 2,437 more writes while the copier was down. How did those changes reach the shadow, and how did we check them after cutover?

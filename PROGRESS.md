@@ -2,6 +2,23 @@
 
 ## Week 4 handoff
 
+**Step 2, one-command demo — quiz pending.** Leave this lesson uncommitted.
+The final three questions are in `docs/INTERVIEW.md`. Step 1 (3a4f637)
+and Week 3 (904fbb8) are on origin/main.
+
+- `./demo` starts isolated PostgreSQL 16, a live graph, four workers
+  and a real ID migration. Default 50,000 rows. Kill the copier once
+  in the browser and resume the saved run. `./demo --kill` automates it.
+  Ctrl+C exits the demo and removes the disposable database.
+- Fresh clone plus pending Step 2 changes, no seed or password file.
+  Manual browser kill at key 35,900, 2,437 writes during downtime,
+  8,473 verified. Uninterrupted run verified 5,317 writes. Zero
+  mismatches. All demo projects removed. Original 10M seed unchanged.
+  The automated test also passed (869 writes while stopped).
+  Suite result was 255 passed, four optional skips in 51.04 s.
+- Next after the quiz is Step 3, packaging and GitHub Actions. Keep
+  the full README and mock interview for their separate lessons.
+
 **Step 1, 10M identity benchmark — passed.** The quiz covered sequence
 wiring and limits, avoiding reuse of deleted IDs, and distinguishing
 timing evidence from causation. Week 3 was committed as 904fbb8.
@@ -20,10 +37,6 @@ timing evidence from causation. Week 3 was committed as 904fbb8.
   One ANALYZE wait and three cleanup waits timed out and recovered.
   The seed passed and all trial schemas were removed. 252 passed,
   four optional tests skipped in 35.58 s.
-- Next is the one-command live graph
-  demo with kill and resume, followed by packaging and GitHub Actions,
-  the README with diagram, results and limits, then a mock interview.
-  Keep each lesson separate with its own quiz.
 
 ## Week 3 handoff
 

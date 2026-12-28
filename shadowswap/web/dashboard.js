@@ -10,6 +10,44 @@ const ms = value => value.toFixed(2) + " ms";
 const label = word => word[0].toUpperCase() + word.slice(1);
 let data, paused = false, errorsOnly = false, windowSize = 60;
 let selected = null, scale, requestId = 0;
+const isDemo = new URLSearchParams(location.search).has("demo");
+if (isDemo) {
+  byId("migration").hidden = false;
+  windowSize = 30;
+  for (const button of byId("windows").children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.time) === windowSize);
+  }
+}
+
+function renderMigration(demo) {
+  if (!demo) return;
+  byId("migration").hidden = false;
+  byId("phase").textContent = demo.phase;
+  byId("progress").max = demo.rows;
+  byId("progress").value = demo.key;
+  const stopped = demo.checkpoint ? ` · ${number(demo.extra)} writes while stopped` : "";
+  byId("position").textContent = demo.verified
+    ? `${number(demo.verified)} writes verified · ${demo.recovered} errors recovered${stopped}`
+    : `Seed checkpoint   ${number(demo.key)} / ${number(demo.rows)}`;
+  const button = byId("action");
+  button.hidden = !demo.button;
+  button.dataset.action = demo.button;
+  button.textContent = demo.button === "kill" ? "Kill copier" : "Resume migration";
+  button.disabled = false;
+}
+
+byId("action").onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/demo/" + button.dataset.action, {
+      method: "POST", headers: {"X-ShadowSwap": "demo"}
+    });
+    if (!response.ok) throw Error();
+  } catch {
+    byId("phase").textContent = "Could not send command. Checking migration status…";
+  }
+};
 
 function draw() {
   const {clientWidth: width, clientHeight: height} = plot;
@@ -121,6 +159,7 @@ function status(text, style="") {
 }
 
 function render() {
+  renderMigration(data?.demo);
   if (paused) status("Paused", "warning");
   else if (!data) status("Waiting");
   else if (data.idle) status("Recorded");
@@ -130,7 +169,7 @@ function render() {
     ? "Baseline " + data.run.split("_").at(-1) : "Run " + data?.run.slice(0,8);
   byId("run").textContent = data
     ? `${runLabel}   ·   Last completion ${clock(data.last)}`
-    : "Start traffic with python3 -m shadowswap.load";
+    : isDemo ? "Preparing the ID migration demo…" : "Start traffic with python3 -m shadowswap.load";
   byId("table").textContent = data ? data.schema + ".orders" : "Local PostgreSQL";
   byId("workers").textContent = data ? data.workers + (data.workers === 1 ? " worker" : " workers") : "";
   for (const key of ["total","confirmed","p95","peak","errors","missing"]) {
@@ -179,6 +218,7 @@ async function refresh() {
 }
 byId("pause").onclick = () => {
   paused = !paused;
+  byId("action").disabled = paused;
   byId("pause").querySelector("span").textContent = paused ? "Resume" : "Pause view";
   byId("pause").querySelector("path").setAttribute("d",paused?"M4 2L13 8L4 14Z":"M5 3v10M11 3v10");
   byId("windows").querySelectorAll("button").forEach(b => b.disabled = paused);

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import psycopg
@@ -5,11 +6,13 @@ import psycopg
 
 def connect_demo(*, benchmark: bool = False) -> psycopg.Connection:
     """Connect to the local PostgreSQL instance in compose.yaml."""
-    password_file = Path(__file__).resolve().parents[1] / ".postgres-password"
+    password_file = Path(os.environ.get("SHADOWSWAP_DEMO_SECRET",
+                                       Path(__file__).resolve().parents[1] / ".postgres-password"))
+    port = os.environ.get("SHADOWSWAP_DEMO_PORT", "55432")
     try:
         return psycopg.connect(
             host="127.0.0.1",
-            port=55432,
+            port=port,
             dbname="shadowswap",
             options="-c search_path=benchmark" if benchmark else "-c search_path=public",
             user="postgres",
@@ -21,6 +24,6 @@ def connect_demo(*, benchmark: bool = False) -> psycopg.Connection:
         # Raise outside the handler so the original exception isn't attached.
         category = type(error).__name__
     raise psycopg.OperationalError(
-        f"Cannot connect to shadowswap at 127.0.0.1:55432 ({category}). "
+        f"Cannot connect to shadowswap at 127.0.0.1:{port} ({category}). "
         "Check the local PostgreSQL service and .postgres-password file."
     )

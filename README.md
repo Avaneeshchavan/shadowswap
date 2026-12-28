@@ -11,6 +11,38 @@ The swap repeats dependency checks on both locked tables and
 refuses different owners. It uses the smaller of 150 ms and half the
 session's `deadlock_timeout` per lock acquisition, with up to ten attempts.
 
+## Try the live demo
+
+From the repository root on macOS or Linux, with Docker running, Compose
+v2 and Python 3.12+ with venv installed, run
+
+```sh
+./demo
+```
+
+The first run installs psycopg, FastAPI and Uvicorn in `.venv-demo/`
+and needs access to PyPI and the PostgreSQL 16 image. The demo creates
+its own password, loopback port and disposable database. It seeds 50,000
+orders and starts four workers. No prior seed or password file is needed.
+
+The browser opens a live latency graph. If it stays closed, open the
+printed URL. During copying, click **Kill copier**. Watch the checkpoint
+hold steady while writes continue, then click **Resume migration**.
+**Pause view** freezes only the display. You can also let the run finish
+uninterrupted.
+
+- `./demo --kill` automatically kills the copier halfway and resumes
+  after four seconds.
+- `./demo --kill --headless --rows 2000` skips opening the browser
+  and exits after checking the results.
+
+The graph shows the selected time window. The final verification covers
+the full run, including receipts, contents, table identities and generated
+IDs above the old integer limit. Logs stay in `runs/demo_<id>/`. The demo
+removes its own database after the run. Press Ctrl+C to close the graph.
+Pressing Ctrl+C during the run stops the whole demo and removes that
+database. Use **Kill copier** to practice recovery within a running demo.
+
 ### Old snapshots
 
 A transaction can take a snapshot before backfill without touching the

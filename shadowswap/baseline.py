@@ -207,7 +207,7 @@ def save_summary(folder, trials):
             ])
 
 
-def verify(admin, events, receipts_path):
+def verify(admin, events, receipts_path, *, seed_rows=ROWS):
     receipts = admin.execute("""
         SELECT op, action, order_id, amount FROM load_writes ORDER BY op
     """).fetchall()
@@ -232,9 +232,9 @@ def verify(admin, events, receipts_path):
         )
         FROM orders o LEFT JOIN increments i ON i.order_id = o.id
         WHERE o.id BETWEEN 1 AND %s
-    """, (ROWS,)).fetchone()
+    """, (seed_rows,)).fetchone()
     extra = dict(admin.execute(
-        "SELECT id, amount FROM orders WHERE id > %s OR id < 1", (ROWS,)
+        "SELECT id, amount FROM orders WHERE id > %s OR id < 1", (seed_rows,)
     ))
     remaining = {}
     for _, action, key, amount in receipts:
@@ -242,7 +242,7 @@ def verify(admin, events, receipts_path):
             remaining[key] = amount
         elif action == "delete" and remaining.pop(key, None) != amount:
             raise ValueError("Unmatched delete receipt. Retaining trial.")
-    if row_count != ROWS or wrong or extra != remaining:
+    if row_count != seed_rows or wrong or extra != remaining:
         raise ValueError("Trial contents do not match receipts. Retaining trial.")
     return len(receipts)
 

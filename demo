@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run from any directory. Keep demo dependencies out of the user's interpreter.
+set -eu
+cd "$(dirname "$0")"
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null; then
+    echo 'Start Docker with Compose v2, then rerun ./demo.' >&2
+    exit 1
+fi
+py=.venv-demo/bin/python
+if [ ! -x "$py" ]; then
+    for candidate in python3.13 python3.12 python3.14 python3; do
+        if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+            "$candidate" -m venv .venv-demo
+            break
+        fi
+    done
+    if [ ! -x "$py" ]; then
+        echo 'Python 3.12+ with venv is required.' >&2
+        exit 1
+    fi
+fi
+if ! "$py" -c 'import psycopg, fastapi, uvicorn' 2>/dev/null; then
+    "$py" -m pip install --disable-pip-version-check 'psycopg[binary]>=3.2,<4' 'fastapi>=0.110,<1' 'uvicorn>=0.30,<1'
+fi
+exec "$py" -u -m shadowswap.demo "$@"

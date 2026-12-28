@@ -28,15 +28,17 @@ def latency(values):
 
 
 class Monitor:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, *, traffic: Path | None = None):
         self.folder = folder
+        self.traffic = traffic
         self.path = None
         self.offset = 0
         self.buckets = defaultdict(list)
         self.lock = Lock()
 
     def _refresh(self):
-        path = max(self.folder.rglob("*.jsonl"), default=None, key=lambda p: p.stat().st_mtime_ns)
+        path = self.traffic or max(self.folder.rglob("*.jsonl"), default=None,
+                                   key=lambda p: p.stat().st_mtime_ns)
         if path is None:
             self.buckets.clear()
             self.path = None

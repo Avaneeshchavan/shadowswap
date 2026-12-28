@@ -36,6 +36,17 @@
       </div>
     </div>
     <p id="notice" hidden></p>
+    <section class="panel migration" id="migration" hidden aria-label="ID migration">
+      <div>
+        <h2>orders.id <span>integer → bigint</span></h2>
+        <p id="phase" role="status">Starting disposable PostgreSQL…</p>
+      </div>
+      <div class="checkpoint">
+        <div id="position">Waiting for the first checkpoint</div>
+        <progress id="progress" aria-label="Seed ID checkpoint" value="0" max="1"></progress>
+      </div>
+      <button id="action" hidden></button>
+    </section>
     <div class="stats panel">
       <div>Requests<strong id="total">—</strong></div>
       <div>Confirmed writes<strong id="confirmed">—</strong></div>
