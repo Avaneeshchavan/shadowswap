@@ -942,3 +942,58 @@ extra one. The join compares actual values at one snapshot, so a commit
 between scans cannot create a false mismatch. A deadlock victim loses
 both the inserts and the checkpoint. Retrying the checkpoint alone
 would skip uncopied rows.
+
+## Week 3, Step 2 — swap Part 1
+
+**Transaction.** In `shadowswap/swap.py`, `swap()` analyzes and verifies
+while the mirror is active. The guarded transaction locks the source,
+then the shadow. It checks both OIDs, run and mirror, guards the new OID,
+hands off the key, restores names and replaces mirroring with a trigger
+that rejects writes to the retired table. Both renames and the `swapped`
+phase commit together. Find a finished run by its ID. Use fresh disposable
+schemas only. The old state table's phase constraint was not upgraded.
+
+**ID handoff.** For ordinary ascending IDs issued through inserts,
+`_handoff_id()` fences the sequence before reading its last reserved
+value. An uncalled sequence can still issue that value. Otherwise move
+past it. Also move past the largest stored key. Use transactional RESTART.
+Serial moves the original sequence's ownership and default. Identity
+keeps the shadow's sequence. Direct use of sequences by other consumers
+is outside this exercise.
+
+**Failure between renames.** In `tests/test_swap.py`, the first test
+failed initially because the module was absent. With generated 1 and
+manual 50, the test saw restart value 51 and both renamed source and
+unpromoted shadow inside the transaction. Division by zero forced rollback.
+From a separate connection the named upsert returned the original OID,
+the next insert got 2, and the mirror held (1, 777), (2, 10), (50, 20).
+Both key styles passed.
+
+**Successful commit.** The first success tests caught generated shadow
+index names. Match definitions and rename constraints and standalone
+indexes before committing. Refuse ambiguous matches. Checked planner
+statistics before requesting the exclusive lock and after promotion,
+and ran the same named upsert on both OIDs. A cache of five continued
+at 6. Widened IDs reached 2,147,483,648 and 2,147,483,649 after the
+retired table was dropped.
+
+**Earlier refusal.** A second identity would restart independently.
+Refusing it at cutover still left an installed mirror trying to update
+a GENERATED ALWAYS column. Two tests failed. Preflight now refuses it
+before creating the shadow, and app inserts keep working.
+
+Default suite passed 179 tests in 17.55 seconds with two optional
+autovacuum probes skipped. The existing guarded lock wait is provisional.
+No swap timeout experiment ran.
+
+### Swap Part 1 quiz — passed
+
+1. The sequence issued 1 and someone inserted 50 manually. Which ID should follow a successful swap, and why?
+2. Why not use `setval()` to move the serial sequence inside the swap transaction?
+3. What breaks if the first rename commits and the second one fails?
+
+Manual ID 50 makes 51 the safe next value when the sequence issued 1.
+Compare the next sequence candidate with the highest stored key plus one.
+An uncalled sequence can issue its current value. A failed transaction
+would leave a `setval()` change behind. Committing the first rename alone
+would leave the app without an `orders` table if promotion failed.

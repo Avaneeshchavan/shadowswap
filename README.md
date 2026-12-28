@@ -6,8 +6,9 @@ a plain `ALTER TABLE` with a copy kept in sync by triggers, followed by a
 short table swap.
 
 **In progress.** The local demo can mirror writes, backfill the shadow
-in batches and verify every row while the app runs. The final table swap
-is still ahead. Use a disposable local database.
+in batches and verify every row while the app runs. The experimental
+swap is restricted to disposable tables in the `swap_test` schema.
+It has no CLI. Final safety checks and crash tests are still pending.
 
 ## v1 limits
 
@@ -23,6 +24,7 @@ one value that uniquely identifies a row.
 - Logical replication publications that include the table directly,
   through its schema or through `FOR ALL TABLES`
 - User-defined triggers
+- Identity columns outside the primary key
 - Nondefault privileges on the table, its columns or its owned sequences
 - Row-level security settings or policies
 

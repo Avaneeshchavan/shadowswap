@@ -22,6 +22,11 @@ def preflight(conn: psycopg.Connection, schema: str, table: str, column: str, *,
                key_col.atttypid = 'pg_catalog.int4'::regtype,
                CASE
                  WHEN EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_attribute AS a
+                     WHERE a.attrelid = t.oid AND a.attidentity <> ''
+                       AND a.attnum <> key_col.attnum AND NOT a.attisdropped
+                 ) THEN 'has an unsupported identity outside the primary key'
+                 WHEN EXISTS (
                      SELECT 1 FROM pg_catalog.pg_constraint AS fk
                      WHERE fk.contype = 'f' AND fk.confrelid = t.oid
                  ) THEN 'is referenced by a foreign key'

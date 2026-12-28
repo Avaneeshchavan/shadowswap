@@ -2,11 +2,29 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 1 — verification passed.** The quiz covered equal counts
+**Week 3, Step 2, swap Part 1 — passed.** The quiz covered manual IDs,
+transactional sequence restart and atomic renames.
+Use only fresh disposable tables in `swap_test` until all four parts pass.
+
+- `shadowswap/swap.py` analyzes and verifies, then hands off IDs,
+  restores names, retires the source, promotes the shadow and records
+  `swapped` in one cutover transaction. No CLI. Use fresh state tables.
+  Older phase checks do not allow `swapped`.
+- Both serial and identity passed the forced failure between renames.
+  The app got ID 2 and mirroring continued. Both successful ID widenings
+  generated 2,147,483,648 after the retired table was dropped.
+- The default suite passed 179 tests in 17.55 seconds, including 23 swap
+  cases. Two opt-in autovacuum probes skipped. Confirmed `swap_test` gone.
+- Next, protect connection errors and repeat safety checks under the final lock.
+  Add a view, foreign key, grant or trigger after preflight and refuse
+  each. Preserve ownership or refuse. Part 3 covers queued writes and
+  crashes around commit. Part 4 compares autovacuum and a long app
+  transaction. Present results before selecting the swap timeout.
+
+**Week 3, Step 1 — verification passed and pushed to main at 0e6d7b8.**
+The quiz covered equal counts
 with different data, false mismatches across snapshots and whole-batch
 rollback. All 48 focused regression tests passed in 4.38 seconds.
-Next is the swap transaction and ID handoff. Use disposable tables only
-until all four swap lessons pass, with a quiz after each part.
 
 - `shadowswap.verify.verify(owner, run)` checks one snapshot of both
   tables while mirroring stays active. It raises `VerificationError`

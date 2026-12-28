@@ -36,8 +36,8 @@ def _runs(conn, schema):
 
 
 def load_run(conn, schema, table, run_id=None) -> Run:
-    """Look up the active run, or a specific run including an aborted one."""
-    condition = sql.SQL("phase <> 'aborted'") if run_id is None else sql.SQL("run_id = %s")
+    """Look up the active run, or a specific run including a finished one."""
+    condition = sql.SQL("phase NOT IN ('aborted', 'swapped')") if run_id is None else sql.SQL("run_id = %s")
     params = (table,) if run_id is None else (table, run_id)
     row = conn.execute(sql.SQL("""
         SELECT run_id, source_oid, target_column, key_column, shadow_name,
@@ -106,7 +106,9 @@ def record_shadow(conn, schema, table, column, key, shadow):
                 key_column text NOT NULL,
                 shadow_name text NOT NULL,
                 shadow_oid oid NOT NULL,
-                phase text NOT NULL CHECK (phase IN ('shadow_ready', 'mirroring', 'detached', 'aborted')),
+                phase text NOT NULL CHECK (
+                    phase IN ('shadow_ready', 'mirroring', 'detached', 'aborted', 'swapped')
+                ),
                 trigger_objects jsonb,
                 last_key bigint,
                 CHECK ((phase = 'mirroring') = (trigger_objects IS NOT NULL))
@@ -114,7 +116,7 @@ def record_shadow(conn, schema, table, column, key, shadow):
         """).format(runs))
         for field in ("source_name", "source_oid"):
             conn.execute(sql.SQL("""
-                CREATE UNIQUE INDEX ON {} ({}) WHERE phase <> 'aborted'
+                CREATE UNIQUE INDEX ON {} ({}) WHERE phase NOT IN ('aborted', 'swapped')
             """).format(runs, sql.Identifier(field)))
         conn.execute(sql.SQL("COMMENT ON TABLE {} IS 'ShadowSwap migration state v1'").format(runs))
 

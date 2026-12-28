@@ -24,6 +24,10 @@ GitHub publication is approved. Ask before other external publication.
 
 ## Safety rules for the migration
 
+- Run swaps only on disposable tables until all four swap lessons pass.
+  Quiz separately on the transaction and ID handoff, final safety checks
+  and ownership, waiting writes and crashes, then lock waits. Show results
+  with autovacuum and a long app transaction before choosing a timeout.
 - Preserve every confirmed write. Allow only one run per table. Refuse
   unsupported schemas with an explanation. Test every case below.
 - Use short lock_timeout settings and safe retries for every migration step
