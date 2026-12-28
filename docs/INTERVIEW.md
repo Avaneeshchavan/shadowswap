@@ -1674,3 +1674,36 @@ including indexes. Actual WAL and temporary space can vary.
 1. Why not fall back to the demo database when a supplied connection string fails?
 2. What breaks if the demo seeds its own database but the copier inherits your custom target?
 3. Why does the CLI still need disk-space confirmation after it measures the target table?
+
+## Week 4, Step 4 — presenting the evidence
+
+The [README](../README.md#benchmarks) puts the cost of the longer
+migration next to the shorter gap between responses. The first docs
+check failed because the old README lacked the paired results. Recomputed
+each median and maximum from the three trials per method in
+`e2e_id_32d5b914a8fa` and `e2e_665afd5d8666`. All four rows matched.
+The measurements come from the original trials.
+
+For ID widening, ShadowSwap run 2 had the worst response gap (586.86 ms)
+and p99 (637.83 ms). Run 1 took longest (81.33 s). Combining those
+maxima into one supposed trial would invent an observation. The
+1,080.15 ms slowest request in run 2 included time waiting for a worker.
+The other workers could still respond during that wait.
+
+For amount widening, run 2 spent 89.45 s in the CLI. Run 3 took
+151.39 s overall including manual recovery of benchmark cleanup.
+The swap had already committed. Reversing it could lose subsequent writes.
+These trials tested one local PostgreSQL setup with an administrator role.
+
+### Week 4 Step 4 quiz — passed
+
+1. Why not describe the identity migration as 32 times faster based on the drop from 7.42 s to 228 ms?
+2. In ID run 2, how could one request take 1,080.15 ms while the longest gap between responses was only 586.86 ms?
+3. What breaks if an operator treats the cleanup timeout in amount run 3 as a failed swap and renames the old table back into place?
+
+The 227.81 ms figure is the median of three longest response gaps.
+It measures what the four clients observed. It does not isolate lock
+time. In ID run 2, the slowest request was scheduled at 30.64 s and
+spent 649.82 ms waiting for a worker and 430.33 ms in service. It
+finished well before the first confirmed write on the new table at
+90.198 s. A queue draining after the swap cannot explain that request.

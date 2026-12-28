@@ -2,6 +2,20 @@
 
 ## Week 4 handoff
 
+**Step 4, README and MIT license — passed.** The quiz covered response
+gaps versus migration time, individual request latency under concurrency,
+and why a cleanup timeout cannot reverse a committed swap.
+
+- README covers the crash demo, Mermaid diagram, connection selection,
+  CLI recovery, both 10M comparisons, production caveat and limitations.
+  The demo video section awaits a recording. Detailed instructions and
+  the earlier baseline moved to `docs/LOCAL.md`.
+- Checked the medians and maxima against the 12 existing trial records,
+  plus internal links, headings and code fences. No benchmark rerun.
+  The diagram has not been previewed on GitHub.
+- The mock interview is deferred at the student's request. Proceed
+  with resume bullets using the saved measurements.
+
 **Before Step 4, database selection — passed.** The quiz covered wrong
 targets, keeping demo workers isolated and checking free space separately.
 
@@ -18,10 +32,8 @@ targets, keeping demo workers isolated and checking free space separately.
   space confirmation failed safely. Removed both disposable projects.
 - Local suite with these changes passed 259 tests, four optional skips
   in 51.67 s. One pytest warning about anyio imported before assertion
-  rewriting. The new connection changes have only been tested locally.
-- Next, Step 4 is the README with quick start, diagram, both
-  10M comparisons including worst runs, a demo video slot, honest
-  limits including no production testing, and an MIT license.
+  rewriting. Pushed as f9ce237. Both Python versions passed 259 tests
+  and skipped four on [main](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52316904009).
 
 **Step 3, packaging and GitHub Actions — passed.** The quiz covered
 install isolation, project files and the limits of checking CLI help.
