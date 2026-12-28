@@ -9,8 +9,12 @@ short table swap.
 in batches and verify every row while the app runs. The experimental
 swap is restricted to disposable tables in the `swap_test` schema.
 It has no CLI. It repeats dependency checks on both locked tables and
-refuses different owners. Waiting writers, crashes and the final lock
-timeout still need testing.
+refuses different owners. The final lock timeout experiment is pending.
+
+In disposable swap tests, prepared writes returning a widened column
+failed with `0A000` after promotion. A repeatable-read snapshot taken
+before backfill missed an existing row after promotion. Applications must
+account for both errors and zero-row outcomes.
 
 ## v1 limits
 
@@ -84,7 +88,8 @@ order. Stopping mid-cycle can leave a logged insert in place. Use
 
 Every successful change commits with a receipt in `load_writes` in the
 same schema. The run ID is the filename stem of `runs/<run_id>.jsonl`.
-Each line records one client outcome. A crash may leave a receipt without
+Each line records one client outcome. Confirmed writes include the
+physical table's `table_oid`. A crash may leave a receipt without
 a client event. Check receipts before retrying uncertain writes. Files and
 receipts grow throughout a run.
 
@@ -136,6 +141,11 @@ at one snapshot. Columns need PostgreSQL equality support. A mismatch
 exits with a failure status and reports missing, extra and different
 row counts plus the first affected key. It leaves the data, triggers
 and checkpoint alone. Rerun verification after any repair or restart.
+
+After a lost swap reply, `python3 -m shadowswap.recovery resume SCHEMA TABLE RUN_ID`
+checks the saved run under a fresh guard. A `swapped` result confirms
+both the promoted and retired table identities. Keep both tables for
+this check. A `mirroring` result means the original is still live.
 
 ## Repeat the backfill trial
 

@@ -17,9 +17,9 @@ from shadowswap.db import connect_demo
 
 
 WRITES = {
-    "update": "UPDATE orders SET amount = amount + 1 WHERE id = %s RETURNING id, amount",
-    "insert": "INSERT INTO orders (amount) VALUES (%s) RETURNING id, amount",
-    "delete": "DELETE FROM orders WHERE id = %s RETURNING id, amount",
+    "update": "UPDATE orders SET amount = amount + 1 WHERE id = %s RETURNING id, amount, tableoid",
+    "insert": "INSERT INTO orders (amount) VALUES (%s) RETURNING id, amount, tableoid",
+    "delete": "DELETE FROM orders WHERE id = %s RETURNING id, amount, tableoid",
 }
 
 
@@ -49,7 +49,7 @@ def write_order(conn, run_id, op, action, order_id):
             conn.execute(
                 """INSERT INTO load_writes (run_id, op, action, order_id, amount)
                    VALUES (%s, %s, %s, %s, %s)""",
-                (run_id, op, action, *row),
+                (run_id, op, action, row[0], row[1]),
             )
     return row
 
@@ -68,6 +68,8 @@ def request(conn, run_id, op, action, order_id):
             event.update(status="missing")
         else:
             event.update(status="ok", order_id=row[0], amount=row[1])
+            if action != "read":
+                event["table_oid"] = row[2]
     except psycopg.Error as exc:
         # A lost connection during commit leaves the outcome unknown.
         status = "unknown" if conn.closed and action != "read" else "error"

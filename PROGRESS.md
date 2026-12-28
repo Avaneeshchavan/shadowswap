@@ -2,14 +2,37 @@
 
 ## Week 3 handoff
 
-**Week 3, Step 2, swap Part 2 — passed.** The quiz covered view OIDs,
+**Week 3, Step 2, swap Part 3 — passed.** The quiz covered write OIDs,
+unknown commit outcomes and zero-row updates. Use disposable tables only.
+
+- `tests/test_swap_recovery.py` observed six waiting writers per case.
+  All 18 writes queued during three pre-commit kills landed on the original
+  and mirrored. A lost commit reply and two normal swaps yielded nine
+  writes on the promoted table and nine prepared-query errors (0A000).
+  All 136 logged confirmations including warmup and an earlier writer
+  matched receipts, table OIDs and reconstructed contents. Evidence is in
+  `runs/swap_part3_o3YPbgrY/`. No generated evidence belongs in Git.
+- A transaction with a pre-backfill repeatable-read snapshot missed
+  order 5 after promotion. Its update returned no row and no receipt.
+  Old snapshots and prepared result type changes remain client limitations.
+- `resume()` recognizes a committed run by ID and verifies the promoted
+  and retired OIDs under locks. It requires the retired table to remain.
+  It never renames either table. Abort refuses a committed run.
+- The default suite passed 224 tests in 24.99 seconds and skipped the
+  two opt-in autovacuum probes. Confirmed `swap_test` gone.
+- Next, investigate old snapshots and prepared retries. Part 4 compares autovacuum and a long app
+  transaction. Show results before choosing a timeout.
+
+**Week 3, Step 2, swap Part 2 — passed and pushed to main at d04b1ef.**
+The quiz covered view OIDs,
 the race before locking and the risks of changing owners. Keep all swaps
 on fresh disposable tables.
 
 - `connect_demo()` reports the endpoint and error category without the
   driver's message or traceback. Tested both connection paths with fake
   credentials and checked actual sandbox failures without printing them.
-  This does not rotate the password or remove earlier disclosures.
+  Rotated the local password separately. PostgreSQL rejected the old
+  credential. Both fresh connection paths and all seven connection tests passed.
 - After verification, `_check_cutover()` rechecks both locked tables,
   including dependencies, columns, keys, mirror and matching owners.
   It refuses ownership differences. The initial late-view test reproduced
@@ -18,9 +41,6 @@ on fresh disposable tables.
   during both checks and confirmed that the live owner stayed the same.
 - The default suite passed 213 tests in 23.56 seconds. Two optional
   autovacuum tests skipped. Confirmed `swap_test` was gone.
-- Next, rotate the local password. Part 3 covers waiting writes and crashes around commit.
-  Part 4 compares autovacuum and a long app transaction. Present results
-  before selecting the swap timeout.
 
 **Week 3, Step 2, swap Part 1 — passed and pushed to main at c1873c8.**
 The quiz covered manual IDs,

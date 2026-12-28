@@ -1,4 +1,4 @@
-"""Resume or abort a pre-swap run on a newly guarded session."""
+"""Resume or abort a pre-swap run, or confirm an already committed swap."""
 
 import argparse
 from uuid import UUID
@@ -43,8 +43,30 @@ def _recover(conn, run, *, aborting):
     guarded_change(conn, source, mode, recover)
 
 
+def _confirm_swap(conn, run):
+    """A lost commit reply must never cause another rename."""
+    live = sql.Identifier(run.schema, run.table)
+    retired = sql.Identifier(run.schema, run.table + "__old")
+
+    def check():
+        conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS SHARE MODE").format(retired))
+        if load_run(conn, run.schema, run.table, run.run_id) != run:
+            raise ValueError("Migration state changed during swap recovery")
+        identities = conn.execute(
+            "SELECT %s::regclass::oid, %s::regclass::oid",
+            (live.as_string(conn), retired.as_string(conn)),
+        ).fetchone()
+        if identities != (run.shadow_oid, run.source_oid):
+            raise ValueError("Live or retired table identity disagrees with the committed swap")
+        return run
+
+    return guarded_change(conn, live, sql.SQL("ACCESS SHARE"), check)
+
+
 def resume(conn, run: Run) -> Run:
-    """Complete a missing installation or validate the existing mirror in place."""
+    """Finish installation, validate an active mirror or confirm a completed swap."""
+    if run.phase == "swapped":
+        return _confirm_swap(conn, run)
     if run.phase == "shadow_ready":
         if load_run(conn, run.schema, run.table) != run:
             raise ValueError("Migration state changed before installation")

@@ -1036,3 +1036,60 @@ between the last check and lock acquisition. Changing owners can remove
 the original role's ability to alter the table. Some privileges are
 separate. PostgreSQL allows [TRUNCATE and grant options](https://www.postgresql.org/docs/16/sql-grant.html)
 to be granted to other roles.
+
+## Week 3, Step 2 — swap Part 3
+
+**Recovering a lost reply.** The first test failed because `resume()`
+rejected every swapped run. In `shadowswap/recovery.py`, `_confirm_swap()`
+now reads the saved run again under the guard and both table locks.
+The live OID must be the former shadow's and the retired OID must be
+the original source's. Replacing either table under the same name stopped
+recovery. A committed run cannot be aborted.
+
+**Waiting writes.** The first destination test found no OID in the load
+event. In `shadowswap/load.py`, writes now return `tableoid` alongside
+ID and amount. Each write still commits with its receipt. In
+`tests/test_swap_recovery.py`, three connections prepared the real
+insert, update and delete automatically. Three more used fresh statements.
+All six waited for a RowExclusiveLock on the source. The test observed
+the migration PID blocking each writer before letting the swap proceed.
+
+| Worker outcome | Original and mirror | Promoted only | Errors |
+| --- | ---: | ---: | ---: |
+| Killed before first rename | 6 | 0 | 0 |
+| Killed between renames | 6 | 0 | 0 |
+| Killed just before commit | 6 | 0 | 0 |
+| Killed after visible commit, reply unread | 0 | 3 | 3 |
+| Normal ID widening | 0 | 3 | 3 |
+| Normal amount widening | 0 | 3 | 3 |
+
+The worker used SIGKILL tests on disposable tables. For the lost reply,
+the worker sent COMMIT without reading its result. Another session saw
+the committed phase before the parent killed the worker. Every pre-commit
+crash recovered in mirroring and a subsequent swap succeeded. Every
+committed case kept the original table frozen. An earlier writer holding
+the source lock committed its update and mirror before the swap proceeded.
+
+The nine prepared writes failed with SQLSTATE 0A000, three of each action.
+Their cached result type changed. None produced a receipt. A separate
+repeatable-read transaction took its snapshot before backfill and then
+tried to update ID 5 on the promoted table. It saw zero rows. The final
+table still contained ID 5. Treat this separately from SQL errors.
+
+In the recorded run, 136 confirmed writes including warmup matched 136
+receipts. Checked OIDs and rebuilt all expected rows, including deletions.
+See `runs/swap_part3_o3YPbgrY/errors.jsonl` and the per-case events,
+lock observations and receipts in `evidence/` locally. All 11 Part 3 tests
+passed in 3.52 seconds. The default suite passed 224 in 24.99 seconds,
+with two optional autovacuum probes skipped.
+
+### Swap Part 3 quiz — passed
+
+1. A queued delete succeeds after commit. How can we tell which table handled it once the row is gone?
+2. Why not swap back when the worker dies without reading the commit reply?
+3. What breaks if we count a zero-row update from an old snapshot as a confirmed write?
+
+`RETURNING tableoid` identifies the table that handled the delete even
+when a trigger also removed the mirror row. A lost reply may hide a
+committed swap. Reversing it can hide newer confirmed writes. A zero-row
+update changed nothing and cannot justify a receipt.
