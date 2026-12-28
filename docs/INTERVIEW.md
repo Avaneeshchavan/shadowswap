@@ -1628,6 +1628,12 @@ and 45.38 s on 3.13.
 ID 6 checks the next generated value for the role used. It doesn't
 establish other roles' privileges or prove all old objects were removed.
 
+The first [main run](https://github.com/Avaneeshchavan/shadowswap/actions/runs/52315352413)
+passed on 3.13. On 3.12 the crash test saw the advisory guard still
+held after SIGKILL. Waiting for the Python process only proves the
+client exited. The test now waits up to five seconds for that specific
+backend PID to leave pg_stat_activity before checking recovery.
+
 1. Why not test the package only with an editable install inside the checkout?
 2. What breaks if the installed CLI looks for the password and Compose file under `site-packages`?
 3. What did the five-row migration and the next insert prove beyond a successful `shadowswap --help`?

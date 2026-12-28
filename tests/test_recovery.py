@@ -2,6 +2,7 @@ import select
 import signal
 import subprocess
 import sys
+from time import monotonic, sleep
 
 import pytest
 from psycopg import errors
@@ -131,7 +132,7 @@ from shadowswap.state import load_run, save_progress
 
 def pause(stage):
     if sys.argv[1] == stage:
-        print('paused', file=sys.stderr, flush=True)
+        print('paused', owner.info.backend_pid, file=sys.stderr, flush=True)
         sys.stdin.readline()
 
 def record_phase(*args):
@@ -165,16 +166,22 @@ with migration_guard('recovery_test', 'orders') as owner:
 """
 
 
-def kill_worker(stage):
+def kill_worker(app, stage):
     with subprocess.Popen(
         [sys.executable, "-c", WORKER, stage], stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     ) as worker:
         try:
             assert select.select([worker.stderr], [], [], 10)[0], "worker did not pause"
-            assert worker.stderr.readline().strip() == "paused"
+            message, pid = worker.stderr.readline().split()
+            assert message == "paused"
         finally:
             worker.kill()
             assert worker.wait(timeout=5) == -signal.SIGKILL
+    # The client can exit before PostgreSQL releases its session guard.
+    deadline = monotonic() + 5
+    while app.execute("SELECT 1 FROM pg_stat_activity WHERE pid = %s", (int(pid),)).fetchone():
+        assert monotonic() < deadline, "killed worker's database session is still active"
+        sleep(0.01)
 
 
 def command(action, run_id):
@@ -185,7 +192,7 @@ def command(action, run_id):
 
 
 def test_killing_uncommitted_shadow_creation_leaves_no_partial_setup(app):
-    kill_worker("during_shadow")
+    kill_worker(app, "during_shadow")
     assert app.execute("""
         SELECT to_regclass('orders__shadow'), to_regclass('__shadowswap_runs')
     """).fetchone() == (None, None)
@@ -198,7 +205,7 @@ def test_killing_uncommitted_shadow_creation_leaves_no_partial_setup(app):
     "shadow_ready", "during_install", "mirroring", "during_checkpoint", "checkpoint", "during_abort",
 ])
 def test_fresh_process_resumes_after_sigkill(app, stage):
-    kill_worker(stage)
+    kill_worker(app, stage)
     saved = load_run(app, "recovery_test", "orders")
     ready = stage in ("shadow_ready", "during_install")
     assert saved.phase == ("shadow_ready" if ready else "mirroring")
@@ -226,7 +233,7 @@ def test_fresh_process_resumes_after_sigkill(app, stage):
 
 @pytest.mark.parametrize("stage", ["shadow_ready", "mirroring", "checkpoint"])
 def test_fresh_process_aborts_after_sigkill_and_keeps_live_writes(app, stage):
-    kill_worker(stage)
+    kill_worker(app, stage)
     saved = load_run(app, "recovery_test", "orders")
     app.execute("UPDATE orders SET amount = 777 WHERE id = 2")
     assert "aborted" in command("abort", saved.run_id)
