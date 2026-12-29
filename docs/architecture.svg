@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="496" viewBox="0 0 1040 496" role="img" aria-labelledby="title desc">
+  <title id="title">ShadowSwap architecture</title>
+  <desc id="desc">The app continues writing to orders. PostgreSQL triggers mirror each write into orders__shadow. The Python copier reads locked batches and commits each batch with its checkpoint. After verification, one transaction renames both tables.</desc>
+  <rect width="1040" height="496" rx="18" fill="#102329"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3faf9">
+    <g font-size="16" font-weight="bold" letter-spacing="2">
+      <text x="36" y="44" fill="#9ee8ce">APPLICATION TRAFFIC</text>
+      <text x="36" y="248" fill="#a9cfff">BACKFILL</text>
+    </g>
+    <g fill="#19343a" stroke="#426067" stroke-width="1.5">
+      <rect x="36" y="72" width="206" height="100" rx="12"/>
+      <rect x="370" y="72" width="240" height="100" rx="12"/>
+      <rect x="742" y="72" width="262" height="100" rx="12" fill="#133e39" stroke="#4fb799"/>
+      <rect x="36" y="276" width="254" height="100" rx="12"/>
+      <rect x="370" y="276" width="240" height="100" rx="12" fill="#183549" stroke="#739dc5"/>
+    </g>
+    <g text-anchor="middle" font-size="23" font-weight="bold">
+      <text x="139" y="115">Application</text>
+      <text x="490" y="115" font-family="monospace">orders</text>
+      <text x="873" y="115" font-family="monospace" fill="#a3f3d3">orders__shadow</text>
+      <text x="163" y="317">Checkpoint</text>
+      <text x="490" y="317">Python copier</text>
+    </g>
+    <g fill="#c7d9dc" font-size="19" text-anchor="middle">
+      <text x="139" y="145">Live traffic</text>
+      <text x="490" y="145">id · integer</text>
+      <text x="873" y="145">id · bigint</text>
+      <text x="163" y="348">Run ID + last key</text>
+      <text x="490" y="348">One batch at a time</text>
+    </g>
+    <g stroke="#79dfbc" stroke-width="3" fill="none">
+      <path d="M242 122H363 M352 114l11 8-11 8 M610 122H735 M724 114l11 8-11 8"/>
+    </g>
+    <g fill="#9ee8ce" font-size="18" text-anchor="middle">
+      <text x="306" y="106">Writes</text>
+      <text x="676" y="106">Trigger</text>
+      <text x="676" y="151">mirrors</text>
+    </g>
+    <g stroke="#9bc7fb" stroke-width="3" fill="none">
+      <path d="M490 172V269 M482 258l8 11 8-11 M370 326H297 M308 318l-11 8 11 8"/>
+      <path d="M610 326H857Q873 326 873 310V179 M865 190l8-11 8 11"/>
+    </g>
+    <g fill="#b8d8ff" font-size="19">
+      <text x="508" y="230">Lock and read rows</text>
+      <text x="733" y="309" text-anchor="middle">Copy missing rows</text>
+      <text x="330" y="311" text-anchor="middle" font-size="16">Save</text>
+    </g>
+    <path stroke="#3b585f" d="M36 409H1004"/>
+    <text x="36" y="462" fill="#9ee8ce" font-weight="bold" font-size="16" letter-spacing="2">CUTOVER</text>
+    <g font-size="21" font-weight="bold">
+      <text x="176" y="462">Verify all rows</text>
+      <text x="425" y="462">Lock both tables</text>
+      <text x="714" y="462">Swap in one transaction</text>
+    </g>
+    <path stroke="#79dfbc" stroke-width="2.5" fill="none" d="M348 455h42m-10-7 10 7-10 7m255-7h42m-10-7 10 7-10 7"/>
+  </g>
+</svg>

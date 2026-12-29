@@ -270,7 +270,7 @@ reports. The control checks confirmed writes against receipts and live
 rows. Its shadow only contains trigger writes, so a full comparison
 applies only to the backfill run.
 
-## v1 limits
+## Compatibility
 
 Preflight requires an ordinary table and an `integer` target column.
 The primary key must be a single `integer` column. Each checkpoint needs
@@ -315,7 +315,7 @@ on the local PostgreSQL 16 setup with a one-second deadlock timeout.
 Allow two vacuum cycles. Only the comparison test uses a 1,500 ms swap
 wait, which can interrupt ordinary autovacuum on its scratch table.
 
-## Week 1 baseline results
+## Earlier ALTER baseline
 
 This earlier experiment predates the cached-plan retry. The
 [paired comparisons](../README.md#benchmarks) use the same retry policy on both paths.
@@ -337,7 +337,5 @@ but did not identify the blocking process. A separate controlled test
 reproduced all five timeouts with autovacuum as the confirmed blocker.
 That test cannot identify the original blocker. Trial 2b succeeded on its
 first lock attempt. Each completed trial logged four prepared-query errors.
-See the [lock investigation](INTERVIEW.md#trial-2-lock-investigation).
-
-See [progress](../PROGRESS.md) and [design notes](INTERVIEW.md) for
-verification results and trade-offs.
+See the [paired benchmark results](BENCHMARKS.md) for the current
+comparison, including exclusions, retries and cleanup.

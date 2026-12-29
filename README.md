@@ -1,20 +1,43 @@
-# ShadowSwap
+<p align="center">
+  <img src="shadowswap/web/mark.svg" width="64" alt="">
+</p>
 
-Widen a PostgreSQL `integer` column to `bigint` while the application keeps
-reading and writing. ShadowSwap copies rows in batches, mirrors concurrent
-writes with triggers, then switches table names in one transaction.
+<h1 align="center">ShadowSwap</h1>
 
-On 10 million orders, widening the identity key reduced the median longest
-gap between responses from **7.42 s to 228 ms**. The migration itself took
-**80.24 s versus 7.46 s** for a direct `ALTER TABLE`. [See all results](#benchmarks).
+<p align="center">
+  Widen a PostgreSQL column from <code>integer</code> to <code>bigint</code> while reads and writes continue.
+</p>
 
-**This is a local experiment. It has not been tested in production.**
-Use disposable tables. The final swap still needs exclusive locks.
+<p align="center">
+  <a href="https://github.com/Avaneeshchavan/shadowswap/actions/workflows/ci.yml"><img src="https://github.com/Avaneeshchavan/shadowswap/actions/workflows/ci.yml/badge.svg?branch=main" alt="ShadowSwap CI on main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-086655" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Live demo</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#cli">CLI</a> ·
+  <a href="#limits">Limits</a>
+</p>
+
+A direct `ALTER TABLE` can block readers and writers while PostgreSQL rewrites a table.
+ShadowSwap builds a second table in small batches, keeps it current with triggers,
+then takes exclusive locks to switch the names in one transaction.
+
+**The tradeoff on 10 million orders** — a shorter pause for clients, a longer migration.
+These are medians from three local trials per method widening the identity key.
+
+![Median longest response gap fell from 7.42 seconds to 228 milliseconds. Median migration time rose from 7.46 to 80.24 seconds.](docs/identity.png)
+
+> [!NOTE]
+> ShadowSwap is a local experiment. It has not been tested in production.
+> Use disposable tables. Reads and writes can still wait during cutover.
 
 ## Quick start
 
-On macOS or Linux, start Docker with Compose v2 and have Python 3.12+
-with `venv` available. The first run needs PyPI and the PostgreSQL 16 image.
+Use macOS or Linux with Python 3.12+, `venv` and Docker running with Compose v2.
+The first run needs access to PyPI and the PostgreSQL 16 image.
 
 ```sh
 git clone https://github.com/Avaneeshchavan/shadowswap.git
@@ -22,100 +45,82 @@ cd shadowswap
 ./demo
 ```
 
-The demo creates a private virtual environment, a disposable database and
-50,000 orders. Four workers generate traffic. Open the printed URL if the
-latency graph doesn't open automatically.
+The demo opens a dashboard, creates 50,000 orders and starts four workers.
+Click **Kill copier** during backfill. Watch the confirmed write count grow
+while the checkpoint stays put. Click **Resume migration** to finish.
 
-1. Click **Kill copier** during the copy. The checkpoint stops advancing
-   while the app continues to write.
-2. Click **Resume migration**. The copier reads its last committed key
-   from PostgreSQL. Watch for **Verified · id is bigint**.
-3. Press **Ctrl+C** to close the graph and remove the demo database.
-   Logs stay in `runs/demo_<id>/`. Pressing Ctrl+C earlier ends the entire demo.
+![Live demo after killing the copier at key 35,900. Traffic continues and Resume migration is available.](docs/demo.jpg)
 
-For an automated crash and recovery without a browser, run
-`./demo --kill --headless --rows 2000`. The demo uses its own credentials
-and ignores `SHADOWSWAP_DSN`.
+<!-- Demo video: add the recording link here when available. -->
 
-### Demo video
+In the run above, **2,437 writes committed while the copier was down**.
+After the swap, all 8,473 confirmed writes matched the database receipts
+and final contents.
 
-<!-- Replace the next paragraph with the demo video link or GitHub attachment. -->
-Recording pending. In one [live demo](docs/INTERVIEW.md#week-4-step-2--one-command-crash-demo),
-the copier stopped at key 35,900. Another 2,437 writes committed before
-resume. All 8,473 confirmed writes matched after cutover.
+<details>
+<summary>Run unattended or inspect the results</summary>
 
-## How it works
-
-```mermaid
-flowchart TD
-    App[Application] -->|Reads and writes| Live["orders • integer ID"]
-    Live -->|Trigger mirrors each write| Shadow["orders__shadow • bigint ID"]
-    Live -->|Lock a batch of rows| Copier[Python copier]
-    Copier -->|Copy rows| Shadow
-    Copier -->|Commit with the batch| State[Run ID and last key]
-    State -.->|Resume| Copier
-    Shadow --> Check[Analyze and compare both tables]
-    Check --> Swap[Lock both tables and swap in one transaction]
-    Swap --> New["orders • bigint ID"]
-    Swap --> Old["orders__old • writes blocked"]
+```sh
+./demo --kill --headless --rows 2000
 ```
 
-- **Copy.** A session lock admits one migration per table. PostgreSQL runs
-  the mirror trigger inside each application write. If the copier dies,
-  the trigger keeps running. Each batch locks source rows and commits
-  the copied rows and checkpoint together.
-- **Verify.** After `ANALYZE`, a single snapshot compares every row and
-  column. The trigger stays active while verification runs.
-- **Swap.** With both tables locked, ShadowSwap rechecks dependencies,
-  ownership and possible old snapshots. It hands off ID generation,
-  restores index and constraint names, renames the tables and records
-  `swapped` in the same transaction.
+The copier stops halfway and resumes after four seconds. A successful run
+prints `No mismatches.` and saves the report, traffic log and receipts in
+`runs/demo_<id>/`. The live graph shows only the selected time window.
+
+The demo uses its own database, port and password. It ignores `SHADOWSWAP_DSN`.
+If the browser stays closed, open the URL printed in the terminal.
+**Ctrl+C** ends the whole demo and removes its database.
+
+</details>
+
+## Architecture
+
+![Application writes reach orders and its mirror in the same PostgreSQL transaction. The copier backfills locked batches and saves checkpoints. After verification both tables are locked and swapped.](docs/architecture.svg)
+
+**Two paths keep the shadow current.** A PostgreSQL trigger mirrors inserts,
+updates and deletes in the application's transaction. The Python copier
+locks source rows in primary key order and fills gaps. An existing key on
+the shadow wins, so a batch cannot overwrite a newer mirrored value.
+
+**A crash leaves a restart point.** The copied rows and last scanned key
+commit together. A replacement worker reads that checkpoint from PostgreSQL.
+The trigger stays active even when the copier is offline.
+
+**Cutover is atomic.** After `ANALYZE`, ShadowSwap compares every row in one
+snapshot. Under both table locks it checks dependencies, owners and old
+snapshots again. It hands off ID generation, restores index and constraint
+names, renames both tables and records `swapped` in one transaction.
+The original remains at `orders__old` with writes blocked.
 
 ## Benchmarks
 
-Three pairs per column on one local PostgreSQL 16.15 instance in Docker.
-Each pair ran direct `ALTER` first, then ShadowSwap with `--throttle`,
-on separate, freshly analyzed copies of 10 million rows. Four workers
-shared 100 scheduled requests/s across reads, updates, inserts and deletes.
-Traffic started 10 seconds before each operation and continued for 10 seconds afterward.
+PostgreSQL 16.15 in Docker · 10 million rows per copy · four clients · 100 scheduled requests/s.
+Each pair ran direct ALTER first, then ShadowSwap with `--throttle`.
 
-Each cell shows **median / worst** across three runs. The worst value
-in each column can come from a different run.
+Each cell shows **median / worst** over three runs. Maxima are independent.
 
-| Column | Method | Response gap (ms) | Request p99 (ms) | Operation (s) |
-| --- | --- | ---: | ---: | ---: |
+| Column | Method | Response gap (ms) | Request p99 (ms) | Migration (s) |
+| :-- | :-- | --: | --: | --: |
 | `id` | ALTER | 7416.33 / 7586.31 | 7341.65 / 7511.96 | 7.46 / 7.63 |
-| `id` | ShadowSwap | 227.81 / 586.86 | 56.79 / 637.83 | 80.24 / 81.33 |
+| `id` | ShadowSwap | **227.81** / 586.86 | **56.79** / 637.83 | 80.24 / 81.33 |
 | `amount` | ALTER | 7468.91 / 7841.87 | 7390.65 / 7768.40 | 7.52 / 7.89 |
-| `amount` | ShadowSwap | 205.82 / 212.44 | 51.15 / 55.32 | 79.86 / 89.45 |
+| `amount` | ShadowSwap | **205.82** / 212.44 | **51.15** / 55.32 | 79.86 / 89.45 |
 
-**Response gap** is the longest interval between consecutive responses
-across all workers. **p99** measures individual requests scheduled during
-the operation, including time waiting for a worker. **Operation** measures
-ALTER through commit or the full migration CLI through exit. Setup,
-post-run verification and cleanup are outside that timer.
+The **response gap** is the longest interval between responses across all clients.
+**p99** includes queue time for requests scheduled during the migration.
+The worst ShadowSwap ID run reached 637.83 ms p99. The spike occurred
+before cutover and its cause is unknown.
 
-- [Identity key](docs/INTERVIEW.md#six-measured-runs) · 38,090 requests,
-  28,558 verified writes. ShadowSwap run 2 had a 637.83 ms p99 and a
-  1,080.15 ms slowest request. The spike preceded cutover. Its cause is
-  unknown. The baseline also reset the sequence maximum in the ALTER.
-  All six copies generated IDs through 2,147,483,649.
-- [Regular column](docs/INTERVIEW.md#three-alternating-pairs-on-10m-rows) ·
-  38,947 requests, 29,200 verified writes. Autovacuum delayed `ANALYZE`
-  in ShadowSwap run 2. In run 3, cleanup of the benchmark schema timed
-  out after verification. Manual cleanup brought the full trial to 151.39 s.
+All **45,369 confirmed writes** across six ShadowSwap runs matched.
+Across both methods, 53 cached-plan errors recovered on one retry.
+One benchmark needed manual cleanup after a successful swap.
 
-Across these 12 completed trials, **zero requests failed and zero writes
-mismatched**. The load generator recovered 53 cached-plan errors with
-one retry each. Two [lock-wait pilots](docs/INTERVIEW.md#full-migration-benchmark--pilot-runs)
-and a [sequence-limit pilot](docs/INTERVIEW.md#the-pilot-caught-a-sequence-limit)
-are excluded. These measurements describe one machine and workload.
+[All 12 trials and excluded pilots](docs/BENCHMARKS.md) · [Reproduce the benchmarks](docs/LOCAL.md#compare-alter-with-the-full-throttled-migration)
 
-[Reproduce both comparisons](docs/LOCAL.md#compare-alter-with-the-full-throttled-migration)
+## CLI
 
-## Use the CLI
-
-Install from the checkout in a Python 3.12+ virtual environment.
+Install from the repository root.
 
 ```sh
 python3 -m venv .venv
@@ -124,52 +129,37 @@ python3 -m pip install .
 shadowswap --help
 ```
 
-With `SHADOWSWAP_DSN` unset, use the [local Compose setup](docs/LOCAL.md#run-locally)
-from the repository root. For another disposable PostgreSQL 16 database,
-supply a PostgreSQL connection URI or keyword string through `SHADOWSWAP_DSN`
-in your environment. Keep it out of command history and version control.
-A blank value or connection failure stops the command.
+With `SHADOWSWAP_DSN` unset, follow the [local Compose setup](docs/LOCAL.md#run-locally).
+To use a different disposable PostgreSQL database, supply a connection URI
+or keyword string through `SHADOWSWAP_DSN`. Blank or invalid settings stop
+the command. Keep the same target for inspection and recovery.
 
-For a fresh `public.orders` with an integer primary key named `id`, run
+For a fresh `public.orders` table with an integer primary key named `id`, run
 
 ```sh
 shadowswap run public orders id --batch-size 5000 --throttle
 shadowswap status public orders
 ```
 
-After an interruption, stop the old copier, check `status` on the same
-database and use the reported UUID in place of `RUN_ID`. Choose **one** action.
+If interrupted, stop the old worker and check `status`. Replace `RUN_ID`
+with the UUID it reports and choose one action.
 
-- `shadowswap resume public orders RUN_ID --throttle` continues from
-  PostgreSQL's checkpoint or confirms an already committed swap.
-- `shadowswap abort public orders RUN_ID` removes migration objects
-  before cutover. It refuses a committed swap. New writes go to the
-  promoted table, so switching back to `orders__old` could lose them.
+| Command | Behavior |
+| :-- | :-- |
+| `shadowswap resume public orders RUN_ID --throttle` | Continue from the checkpoint or confirm the committed swap. |
+| `shadowswap abort public orders RUN_ID` | Remove migration objects before cutover. Refuse a committed swap. |
 
-[Practice kill, resume and abort](docs/TRY_CLI.md) · [Run tests and local experiments](docs/LOCAL.md)
+Never switch back blindly. Writes accepted after cutover belong to the promoted table.
+
+[Practice recovery](docs/TRY_CLI.md) · [Run the tests and workload](docs/LOCAL.md)
 
 ## Limits
 
-- **Schema.** One ordinary table with one `integer` primary key and an
-  `integer` target. Simple serial and identity keys are supported.
-  Partitions, inheritance, foreign keys in either direction, dependent
-  views, existing user triggers, publications, nondefault grants and
-  row-level security are refused. [Detailed restrictions](docs/LOCAL.md#v1-limits)
-- **Writes and locks.** Mirroring adds work to each write and blocks key
-  changes and `TRUNCATE`. Each swap lock wait is bounded by the smaller
-  of 150 ms and half `deadlock_timeout`. Retries and queued work can
-  make a request take longer. There is no uptime guarantee.
-- **Snapshots and clients.** The migration needs matching table owners
-  and `pg_read_all_stats` visibility. Long transactions can prevent
-  cutover. Clients may see serialization or cached-plan errors. The
-  benchmark's retry logic belongs to its load generator.
-- **Storage.** The estimate allows twice the size of the table and indexes.
-  WAL and temporary space vary. For a custom target, check the server's
-  free space before confirming. The retired table remains on disk.
-- **Test coverage.** Tests used local PostgreSQL 16 with an administrator
-  role. Restricted roles, replicas, failover and production workloads
-  remain unverified.
+- **Table shape.** One ordinary table, a single `integer` primary key and an `integer` target column. Simple serial and identity keys are supported.
+- **Dependencies.** ShadowSwap refuses partitioning, inheritance, foreign keys in either direction, dependent views, existing user triggers, publications, nondefault grants and row-level security.
+- **Concurrency.** One migration per table. Mirroring adds work to writes and blocks primary key changes and `TRUNCATE`. Each swap lock wait is limited to the smaller of 150 ms and half `deadlock_timeout`. Retries and queuing can extend client latency.
+- **Visibility.** Cutover requires matching owners and `pg_read_all_stats` visibility. Long transactions can prevent it. Clients may encounter serialization or cached-plan errors. The demo's retry logic belongs to its load generator.
+- **Storage.** Allow space for another table, indexes, WAL and temporary work. The estimate uses twice the current relation size. Check free space on a custom target before confirming.
+- **Scope.** Tests used a local PostgreSQL 16 administrator role. Restricted roles, replicas and failover remain unverified.
 
-## License
-
-[MIT](LICENSE)
+[Detailed compatibility notes](docs/LOCAL.md#compatibility) · [MIT license](LICENSE)
